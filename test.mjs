@@ -1,0 +1,201 @@
+// node test.mjs
+import assert from 'node:assert/strict';
+import './gpus.js'; import './engine.js';
+const { MODELS, DEFAULT_MODEL, solve, workload, simplex, GIB } = globalThis.LLM, GPUS = globalThis.GPUS, model = DEFAULT_MODEL;
+const gpu = n => { const g = GPUS.find(g => g.name === n); assert(g, n); return g; };
+const sys = { pcieGen: 5, pcieLanes: 16, bridge: true, latPcie: 3, latCards: 33, latBridge: 1.5, latSsd: 50, vramReserve: 0, ramReserve: 0 };
+const cfg = (gpus, o = {}) => ({ model, ctx: 8192, gpus: gpus.map(([n, c]) => ({ gpu: gpu(n), count: c })),
+  ram: { gib: 128, mts: 6000, channels: 2 }, ssd: { bw: 14.9, count: 1 }, cpu: { tflops: 2.56 }, mtp: { on: false }, ...o, sys: { ...sys, ...o.sys } });
+const near = (a, b, tol = 1e-6) => assert(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+const noRam = { ram: { gib: 0, mts: 6000, channels: 2 } }, noSsd = { ssd: { bw: 0, count: 1 } };
+const test = (n, f) => { f(); console.log('ok  ' + n); };
+
+test('la somme des blocs = taille réelle du GGUF (93,661 Go)', () =>
+  near(model.file, 93.661335, 1e-5));
+test('3 modèles, uniquement en 3 et 4 bits, tailles = fichiers publiés', () => {
+  const pub = { 'qwen3.8-flash-next': [83.63, 89.46, 93.67, 111.33], 'qwen4-35b-a3b': [28.735, 29.809, 30.881, 32.037, 33.102, 34.176, 35.185, 36.239],
+    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659] };
+  assert.equal(new Set(MODELS.map(m => m.id)).size, 21);
+  for (const [f, sizes] of Object.entries(pub)) { const ms = MODELS.filter(m => m.family === f); assert.equal(ms.length, sizes.length);
+    ms.forEach((m, i) => { assert([3, 4].includes(m.bits)); near(m.file, sizes[i], 1.2e-3); }); } });
+const pick = (f, q) => MODELS.find(m => m.family === f && m.quant === q);
+test('Qwen3.8-27B dense : tout est lu à chaque token (à la main)', () => {
+  const model = pick('qwen3.8-27b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model }));
+  near(r.tps, 1792 / (12.570515 + 0.874086 + 2 * 0.0755 + 8192 * 32768 / 1e9), 1e-6); console.log('    ' + r.tps.toFixed(1) + ' tok/s');
+  const big = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model, ctx: 262144 }));
+  near(big.tps, 1792 / (12.570515 + 0.874086 + 2 * 0.0755 + 262144 * 32768 / 1e9), 1e-6); }); // cache KV int8 : 16 couches x 4 têtes x 256 x 2 (K+V) x 1 octet
+test('Qwen4-35B-A3B : 8 experts sur 256 (à la main)', () => {
+  const model = pick('qwen4-35b-a3b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { model })), s = r.items.reduce((a, i) => a + i.read, 0);
+  near(s, 1.696273 + 0.417178 + 17.448305 * 8 / 256 + 2048 * 10240 / 1e9 + 2 * 0.0315 + 8192 * 320 / 1e9 + 16 * 72 / 1e9, 1e-6);
+  near(r.tps, 1792 / s, 0.02); console.log('    ' + r.tps.toFixed(1) + ' tok/s'); assert(solve(cfg([['RTX 5090', 1]], { model, ctx: 1048576 })).ok); });
+test('tous les modèles : résultats finis avec 0, 1 ou 2 cartes, MTP compris', () => {
+  for (const model of MODELS) for (const g of [[], [['RTX 4060', 1]], [['Radeon Pro VII', 2]]]) for (const mtp of [{ on: false }, { on: true, n: 3, accept: 0.8 }]) {
+    const r = solve(cfg(g, { model, mtp })); assert(r.ok && isFinite(r.tps) && r.tps > 0 && isFinite(r.prefill.tps) && r.prefill.tps > 0, model.id);
+    for (const m of Object.values(r.byMode)) near(m.alloc.reduce((s, a) => s + a.stored, 0), r.total); } });
+test('fenêtre maximale : la bonne frontière, comparée à un balayage complet', () => {
+  const { contextWindow, DROP } = LLM; const seen = {};
+  for (const f of ['qwen3.8-flash-next', 'qwen4-35b-a3b', 'qwen3.8-27b']) for (const [g, o] of [[[['RTX 3090', 1]], { ram: { gib: 32, mts: 5600, channels: 2 }, ...noSsd }], [[['RTX 3090', 1]], noRam], [[['RTX 4060', 1]], {}], [[['RTX 5090', 2]], {}], [[], {}], [[['RTX 4090', 1]], { ...noRam, ...noSsd }], [[['RTX 4080', 1]], { ...noRam, ...noSsd }]]) {
+    const model = pick(f, 'UD-IQ4_XS'), c = cfg(g, { ...o, model }), w = contextWindow(c);
+    if (!w.ok) { assert(!solve({ ...c, ctx: 4096 }).ok); seen.none = 1; continue; }
+    seen[w.reason] = 1; let last = 0, prev = Infinity; const step = model.maxCtx / 256;
+    for (let x = 4096; x <= model.maxCtx; x += step) { const r = solve({ ...c, ctx: x }); const v = r.ok ? r.tps : 0; assert(v <= prev * (1 + 1e-9), `${f} ${x} ${v} > ${prev}`); prev = v; if (v >= w.base.tps * DROP) last = x; }
+    assert(w.ctx >= last && w.ctx < last + step || w.ctx === model.maxCtx, `${w.ctx} ${last}`);
+    if (w.ctx < model.maxCtx) { const n = solve({ ...c, ctx: w.ctx + 1024 }); assert(!n.ok || n.tps < w.base.tps * DROP); }
+  }
+  console.log('    cas vus : ' + Object.keys(seen)); assert(seen.max && seen.drop && seen.memory); });
+test('placement : table engram sur le SSD, contexte en VRAM avant les experts', () => {
+  const o = { ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } }; let full = 0;
+  for (const model of MODELS) for (const g of [[['RX 6800', 2]], [['RTX 5090', 1]], [['RTX 4060', 1]]]) for (const ctx of [4096, 65536, model.maxCtx]) {
+    const r = solve(cfg(g, { ...o, model, ctx })), on = (kind, id) => r.best.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (a.parts.find(p => p.id === id)?.size ?? 0), 0);
+    const it = id => r.items.find(i => i.id === id)?.size ?? 0;
+    near(on('ssd', 'table'), it('table')); if (!r.best.k) continue;
+    const vram = r.best.alloc.filter(a => a.dev.kind === 'gpu').reduce((s, a) => s + a.dev.cap, 0), free = vram - it('dense') - it('output') - it('state');
+    assert(on('gpu', 'ctx') >= Math.min(it('ctx'), Math.max(0, free)) - 1e-6, model.id + ' ' + ctx); if (free > it('ctx')) full++;
+  }
+  assert(full > 50); });
+test('placement dynamique : SSD seulement si la RAM est pleine, avec les experts les moins demandés', () => {
+  let used = 0;
+  for (const model of MODELS.filter(m => m.expertsSize)) for (const g of ['RTX 3060 12 Go', 'RTX 4090', 'RX 6800']) for (const n of [1, 2]) for (const gib of [8, 16, 32, 128]) {
+    const r = solve(cfg([[g, n]], { model, ram: { gib, mts: 5600, channels: 2 }, sys: { ramReserve: 4 } })), at = {};
+    for (const a of r.best.alloc) { const e = a.parts.find(p => p.id === 'experts'), q = at[a.dev.kind] ??= { load: 0, size: 0, free: 0, other: 0 };
+      q.load += e.load; q.size += e.size; q.free += a.dev.cap - a.stored; q.other += a.parts.filter(p => p.id !== 'table').reduce((s, p) => s + p.size, 0); }
+    near(Object.values(at).reduce((s, q) => s + q.load, 0), 1);
+    if (!(at.ssd?.other > 1e-3)) continue;
+    used++; assert(at.ram.free < 1e-3, 'RAM libre ' + model.id + g + gib);
+    assert(at.ssd.load / at.ssd.size <= at.ram.load / at.ram.size + 1e-9 && at.ssd.load / at.ssd.size <= at.gpu.load / at.gpu.size + 1e-9, model.id + g + gib);
+  }
+  console.log('    ' + used + ' cas avec des poids sur le SSD'); assert(used > 10); });
+test('mesures de la communauté : aucune ne dépasse le plafond (génération sans MTP, puis prompt)', () => {
+  const F = 'qwen3.8-flash-next', Q = 'qwen4-35b-a3b', D = 'qwen3.8-27b', ddr4 = { ram: { gib: 64, mts: 3000, channels: 2 }, sys: { pcieGen: 4, ramReserve: 4 } };
+  const gen = [
+    [D, 'UD-Q4_K_M', 'RTX 3090', 1, 41.55], [D, 'UD-Q4_K_M', 'RTX 4090', 1, 43.83], [D, 'UD-Q4_K_M', 'RTX 5090', 1, 74.18], [D, 'UD-Q4_K_XL', 'RTX 5090', 1, 79.54], // hackmd thc1006, llm-speed.com
+    [Q, 'UD-Q4_K_M', 'RTX 4090', 1, 157.9], [Q, 'UD-Q4_K_XL', 'RTX 5090', 1, 174.9], [Q, 'UD-Q4_K_M', 'RTX 3090', 1, 123], // computingforgeeks, Unsloth, gpubattle
+    [Q, 'UD-Q4_K_XL', 'RTX 5070 Ti', 2, 175], // dev.to keithval, parallèle sur mesure
+    [F, 'UD-IQ3_XXS', 'RTX 3090', 1, 77.6, ddr4], // insiderllm : experts en partie en RAM
+  ];
+  for (const [f, q, g, n, tps, o] of gen) { const r = solve(cfg([[g, n]], { ctx: 4096, model: pick(f, q), ...o })), x = tps / r.tps;
+    console.log('    ' + (n + 'x ' + g).padEnd(15) + pick(f, q).id.padEnd(30) + String(tps).padStart(6) + ' /' + r.tps.toFixed(0).padStart(4) + ' = ' + (x * 100).toFixed(0) + ' %'); assert(x < 1 && x > 0.2, g + f); }
+  const pre = [[D, 'UD-Q4_K_XL', 'RTX 5090', 1, 11827, 3841], [F, 'UD-IQ3_XXS', 'RTX 3090', 1, 32512, 2738, ddr4], [Q, 'UD-IQ3_S', 'RTX 3090', 1, 8192, 5200], [Q, 'UD-Q4_K_XL', 'Radeon Pro VII', 2, 21000, 1348]];
+  for (const [f, q, g, n, ctx, tps, o] of pre) { const r = solve(cfg([[g, n]], { model: pick(f, q), ...o, ctx })), x = tps / r.prefill.tps;
+    console.log('    prompt ' + (n + 'x ' + g).padEnd(18) + String(tps).padStart(5) + ' /' + r.prefill.tps.toFixed(0).padStart(6) + ' = ' + (x * 100).toFixed(0) + ' % ' + r.prefill.limit); assert(x < 1); } });
+test('données GPU valides et sans doublon', () => {
+  assert.equal(new Set(GPUS.map(g => g.id)).size, GPUS.length);
+  for (const g of GPUS) assert(g.mem > 0 && g.bw > 0 && g.gen >= 2 && g.lanes >= 4 && g.calc > 0.5 && g.calc < 600 && g.chips >= 1, g.name);
+  console.log('    ' + GPUS.length + ' cartes');
+});
+test('1 carte où tout tient : octets lus / bande passante (calcul à la main)', () => {
+  const read = 3.617140 + 0.521472 + 60.384870 * 10 / 512 + 2048 * 12288 / 1e9 + 2 * 0.0585 + 8192 * 384 / 1e9 + 1440 / 1e9;
+  const r = solve(cfg([['RTX PRO 6000 Blackwell', 1]], { ...noRam, ...noSsd }));
+  near(r.tps, 1792 / read); console.log('    ' + r.tps.toFixed(1) + ' tok/s');
+});
+test('CPU seul : borné par la RAM', () => {
+  const r = solve(cfg([], noSsd)); near(r.ramBw, 96); assert(r.tps > 15 && r.tps < 96 / 5.3); console.log('    ' + r.tps.toFixed(1) + ' tok/s'); });
+test('sans mémoire suffisante ni SSD : refus', () => assert.equal(solve(cfg([['RTX 4090', 1]], { ...noRam, ...noSsd })).ok, false));
+test('SSD seul derrière une petite carte : possible mais lent', () => {
+  const r = solve(cfg([['RTX 4060', 1]], noRam)), s = solve(cfg([['RTX 4060', 1]])); assert(r.ok && r.tps < s.tps); });
+test('le pont NVLink aide 2x RTX 3090, est ignoré sur RTX 4090', () => {
+  const f = (n, c, b) => solve(cfg([[n, c]], { sys: { bridge: b } }));
+  assert(f('RTX 3090', 2, true).tps > f('RTX 3090', 2, false).tps * 1.1);
+  near(f('RTX 4090', 2, true).tps, f('RTX 4090', 2, false).tps); });
+const shared = r => r.best.k > 1 && ['parallel', 'gpuparallel'].includes(r.best.mode);
+test('2 x RX 6800 sans pont : parallèle rentable avec Qwen3.8-27B, pas avec Qwen4-35B', () => {
+  const o = { ctx: 4096, ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } };
+  for (const model of MODELS.filter(m => m.family !== 'qwen3.8-flash-next')) {
+    const r = solve(cfg([['RX 6800', 2]], { ...o, model })); const { parallel, chain } = r.multi;
+    console.log('    ' + model.id.padEnd(28) + ' parallèle ' + (1 / parallel.time).toFixed(1).padStart(6) + '  chaîne ' + (1 / chain.time).toFixed(1).padStart(6));
+    assert.equal(shared(r), model.family === 'qwen3.8-27b', model.id); } });
+test('échange entre cartes : coût exact, et bascule selon la latence', () => {
+  const model = pick('qwen3.8-27b', 'UD-IQ4_XS'), f = latCards => solve(cfg([['RTX 4090', 2]], { ...noRam, ...noSsd, model, sys: { latCards } }));
+  near(f(133).multi.parallel.time - f(33).multi.parallel.time, 128 * 100e-6); // 64 couches x 2 échanges
+  assert(shared(f(0)) && !shared(f(1000))); });
+test('dense sur 2 cartes : la chaîne garde la vitesse d’une carte, le pont la double (à la main)', () => {
+  const o = { ...noRam, ...noSsd, model: pick('qwen3.8-27b', 'UD-IQ4_XS') }, read = 12.570515 + 0.874086 + 2 * 0.0755 + 8192 * 32768 / 1e9;
+  const none = { ...o, sys: { latPcie: 0, latBridge: 0, latCards: 1e6, bridge: false } }, on = { ...o, sys: { latPcie: 0, latBridge: 0, latCards: 1e6 } };
+  near(solve(cfg([['RTX 3090', 2]], none)).tps, 936.2 / read, 2e-3); near(solve(cfg([['RTX 3090', 2]], on)).tps, 2 * 936.2 / read, 5e-3);
+  const model = pick('qwen3.8-flash-next', 'UD-IQ4_XS'), big = { ...on, model }, four = solve(cfg([['RTX 3090', 4]], big)), s = four.items.reduce((a, i) => a + i.read, 0);
+  assert.equal(four.best.mode, 'pairs'); near(four.tps, 2 * 936.2 / s, 5e-3);
+  const h = solve(cfg([['RTX 4090', 2]], { ...noSsd, sys: { latCards: 1e6 } })).multi.chain; assert.equal(h.mode, 'hostparallel');
+  const g = h.alloc.filter(a => a.dev.kind === 'gpu').reduce((x, a) => x + a.time, 0); assert(h.memTime >= g - 1e-9); });
+test('le pont ne ralentit jamais, et accélère les paires compatibles', () => {
+  const quad = { ram: { gib: 128, mts: 6000, channels: 4 }, ctx: 262144, mtp: { on: true, n: 3, accept: 0.84 }, sys: { vramReserve: 0.5, ramReserve: 4 }, ssd: { bw: 7.4, count: 1 }, cpu: { tflops: 1.28 } };
+  for (const [n, o, strict] of [['Radeon Pro VII', quad, true], ['Radeon Pro VII', { ctx: 262144 }, true], ['RTX 3090', {}, true], ['RTX A6000', noRam, true]]) {
+    const [on, off] = [true, false].map(bridge => solve(cfg([[n, 2]], { ...o, sys: { ...o.sys, bridge } })).tps);
+    assert(strict ? on > off : on >= off - 1e-9, n); console.log('    2x ' + n + ' : ' + off.toFixed(2) + ' -> ' + on.toFixed(2) + ' (+' + ((on / off - 1) * 100).toFixed(1) + ' %)'); } });
+test('monotonie : plus de cartes, de RAM, de débit ou de VRAM ne ralentit jamais', () => {
+  let p = 0; for (let n = 0; n <= 8; n++) { const t = solve(cfg(n ? [['RTX 3090', n]] : [])).tps; assert(t >= p - 1e-9); p = t; }
+  p = 0; for (const mts of [3200, 4800, 6000, 8000]) { const t = solve(cfg([['RTX 4070 (GDDR6X)', 1]], { ram: { gib: 128, mts, channels: 2 } })).tps; assert(t >= p - 1e-9); p = t; }
+  p = 0; for (const gib of [0, 16, 32, 64, 128]) { const t = solve(cfg([['RTX 4070 (GDDR6X)', 1]], { ram: { gib, mts: 6000, channels: 2 } })).tps; assert(t >= p - 1e-9); p = t; } });
+test('monotonie sans pont, et avec paires', () => {
+  for (const n of ['RTX 4090', 'RTX 3090', 'RX 6800']) for (const o of [{}, noRam]) { let p = 0; for (let k = 1; k <= 6; k++) { const t = solve(cfg([[n, k]], o)).tps; assert(t >= p - 1e-9); p = t; } } });
+test('placement : tout est stocké une fois, aucune capacité dépassée', () => {
+  for (const c of [[['RTX 5090', 1]], [['RTX 5090', 1], ['RTX 3060 12 Go', 2]], [['Radeon Pro Duo (Polaris)', 1]], [['RTX 3090', 3]], [['RTX 4090', 2]]]) {
+    const r = solve(cfg(c, { ram: { gib: 48, mts: 6000, channels: 2 } }));
+    for (const m of Object.values(r.byMode)) {
+      near(m.alloc.reduce((s, a) => s + a.stored, 0), r.total);
+      for (const a of m.alloc) assert(a.stored <= a.dev.cap + 1e-6);
+    } } });
+test('1000 configurations au hasard : les placements respectent toutes les contraintes', () => {
+  let seed = 5, n = 0; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, any = a => a[Math.floor(rnd() * a.length)];
+  while (n < 1000) {
+    const m = any(MODELS), r = solve({ ...cfg([]), model: m, ctx: Math.min(m.maxCtx, 1024 * Math.ceil(2 ** (rnd() * 10))), gpus: Array.from({ length: Math.floor(rnd() * 3) }, () => ({ gpu: any(GPUS), count: 1 + Math.floor(rnd() * 3) })),
+      ram: { gib: any([0, 16, 64, 256]), mts: 5600, channels: any([2, 8]) }, ssd: { bw: any([0, 7.4]), count: 1 }, sys: { ...sys, latCards: any([0, 33, 200]) } });
+    n++; if (!r.ok) continue;
+    for (const x of Object.values(r.byMode)) {
+      near(x.alloc.reduce((s, a) => s + a.stored, 0), r.total);
+      for (const a of x.alloc) { assert(a.stored <= a.dev.cap + 1e-6); for (const p of a.parts) assert(p.size > -1e-6); }
+      if (x.phases) for (const ph of [0, 1]) {
+        const t = a => a.parts.reduce((s, p) => s + ((p.id === 'experts') === (ph === 1) ? p.time : 0), 0), host = x.mode.includes('host'); let chain = 0;
+        for (const a of x.alloc) if (host && a.dev.kind === 'gpu') chain += t(a) / a.dev.unit; else if (host || x.mode === 'parallel' || a.dev.kind === 'gpu') assert(t(a) / a.dev.n <= x.phases[ph] + 1e-8);
+        assert(chain <= x.phases[ph] + 1e-8); } } } });
+test('optimalité : aucun placement aléatoire valide ne bat le simplexe', () => {
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647; let checked = 0;
+  for (let k = 0; k < 300; k++) {
+    const I = 4, D = 3, size = Array.from({ length: I }, () => 1 + 9 * rnd()), cost = size.map(() => Array.from({ length: D }, () => rnd() * 5));
+    const cap = [rnd() * 15, rnd() * 15, 100], par = k % 2, N = I * D + 1, rows = [];
+    for (let i = 0; i < I; i++) { const a = Array(N).fill(0); for (let j = 0; j < D; j++) a[i * D + j] = 1; rows.push({ a, b: 1, eq: true }); }
+    for (let j = 0; j < D; j++) { const a = Array(N).fill(0), t = Array(N).fill(0);
+      for (let i = 0; i < I; i++) { a[i * D + j] = size[i]; t[i * D + j] = cost[i][j]; } rows.push({ a, b: cap[j] }); t[N - 1] = -1; if (par) rows.push({ a: t, b: 0 }); }
+    const c = Array(N).fill(0); if (par) c[N - 1] = 1; else for (let i = 0; i < I; i++) for (let j = 0; j < D; j++) c[i * D + j] = cost[i][j];
+    const opt = simplex(c, rows).value;
+    for (let q = 0; q < 300; q++) {
+      const x = size.map(() => { const w = Array.from({ length: D }, () => rnd() ** 3), s = w.reduce((a, b) => a + b); return w.map(v => v / s); });
+      const use = j => x.reduce((s, r, i) => s + r[j] * size[i], 0), tm = j => x.reduce((s, r, i) => s + r[j] * cost[i][j], 0);
+      if ([0, 1, 2].some(j => use(j) > cap[j])) continue;
+      const v = par ? Math.max(tm(0), tm(1), tm(2)) : tm(0) + tm(1) + tm(2); checked++; assert(v >= opt - 1e-7);
+    } }
+  assert(checked > 5000); console.log('    ' + checked + ' placements comparés'); });
+test('attention et experts ne se chevauchent pas (calcul à la main, 1 GPU + RAM)', () => {
+  // RTX 3090 : le dense lu en VRAM, puis la phase experts, dictée par la part restée en RAM.
+  const r = solve(cfg([['RTX 3090', 1]], noSsd)), m = r.byMode.parallel, [A, B] = m.phases;
+  const it = id => r.items.find(i => i.id === id), dense = ['dense', 'output', 'ctx', 'state'].reduce((s, i) => s + it(i).read, 0);
+  near(A, dense / 936.2, 1e-3);
+  const hot = ['dense', 'output', 'ctx', 'state'].reduce((s, i) => s + it(i).size, 0);
+  const inRam = it('experts').size - (24 * GIB - hot);
+  // Les experts les moins demandés vont en RAM : 57 % des experts ne font que 1,3 % des lectures, les 17,3 % suivants 4,7 %.
+  const E = it('experts').size, cold = Math.min(inRam, 0.57 * E), next = inRam - cold; assert(next < 0.173 * E);
+  near(B, Math.max(E * 10 / 512 * (0.013 * cold / (0.57 * E) + 0.047 * next / (0.173 * E)) / 96, E * 10 / 512 * (1 - 0.013 * cold / (0.57 * E) - 0.047 * next / (0.173 * E)) / 936.2), 2e-3); near(m.memTime, A + B); });
+test('calcul : carte lente bornée par ses TFLOPS (à la main)', () => {
+  const slow = { ...gpu('RTX PRO 6000 Blackwell'), calc: 0.1 };
+  const r = solve({ ...cfg([], { ...noRam, ...noSsd }), gpus: [{ gpu: slow, count: 1 }] });
+  const F = 7.329e9 + 1.271e9 + 4.719e9 + 0.226e9 + 12 * 24 * 256 * 4 * 2048 + 8192 * 3072 / 1; // indexeur : 8192/4 clés x 512 x 12 x 2
+  near(r.tps, 0.1e12 / F, 1e-3); });
+test('calcul : processeur lent ralentit, carte récente non limitée en génération', () => {
+  const f = t => solve(cfg([], { ...noSsd, cpu: { tflops: t } })).tps; assert(f(0.1) < f(1)); near(f(3), f(30));
+  const fast = { ...gpu('RTX PRO 6000 Blackwell'), calc: 1e4 }, base = cfg([['RTX PRO 6000 Blackwell', 1]]);
+  near(solve(base).tps, solve({ ...base, gpus: [{ gpu: fast, count: 1 }] }).tps); });
+test('processeur très lent : les poids passent par le PCIe vers la carte', () => {
+  const f = t => solve(cfg([['RTX 4090', 1]], { ...noSsd, cpu: { tflops: t } })); assert(f(0.001).ok && f(0.001).tps > 20); });
+test('prompt : tout en VRAM = opérations / TFLOPS (à la main), et plus rapide que la génération', () => {
+  const r = solve(cfg([['RTX PRO 6000 Blackwell', 1]], { ...noRam, ...noSsd, ctx: 65536 })), p = r.prefill;
+  near(p.time, p.flops / 504e12); assert.equal(p.limit, 'Calcul des cartes'); assert(p.tps > r.tps);
+  const slim = solve(cfg([['RTX 4090', 1]], { ctx: 65536 })).prefill; assert(slim.tps < p.tps); console.log('    ' + p.tps.toFixed(0) + ' et ' + slim.tps.toFixed(0) + ' tok/s'); });
+test('prompt : ajouter des cartes ne ralentit pas un processeur AMX puissant', () => {
+  const o = { ctx: 262144, cpu: { tflops: 300 } };
+  assert(solve(cfg([['Radeon Pro VII', 2]], o)).prefill.tps >= solve(cfg([], o)).prefill.tps * 0.999); });
+test('MTP : acceptation 0 % ralentit, 100 % accélère', () => {
+  const f = mtp => solve(cfg([['RTX PRO 6000 Blackwell', 1]], { mtp })).tps;
+  assert(f({ on: true, n: 3, accept: 0 }) < f({ on: false })); assert(f({ on: true, n: 3, accept: 1 }) > f({ on: false })); });
+console.log('\nExemples (tok/s) et temps du classement complet :');
+for (const c of [[['RTX 5090', 1]], [['RTX 3090', 1]], [['RTX 3090', 2]], [['RTX 3090', 4]], [['RX 7900 XTX', 1]], [['RTX 4060', 1]], [['GTX 1080 Ti', 1]], [['GTX 980', 2]], [], [['RTX 5090', 4]]]) {
+  const r = solve(cfg(c)); console.log('  ' + c.map(([n, q]) => q + 'x ' + n).join('+'), r.tps.toFixed(1), 'prompt ' + r.prefill.tps.toFixed(0) + ' (' + r.prefill.limit + ')', r.best.mode, 'k=' + r.best.k, 'lien ' + (r.best.linkTime * 1e3).toFixed(2) + 'ms'); }
+const t0 = performance.now(); for (const g of GPUS) solve(cfg([[g.name, 1]])); console.log('  ' + (performance.now() - t0).toFixed(0) + ' ms');

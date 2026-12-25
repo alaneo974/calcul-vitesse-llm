@@ -1,0 +1,478 @@
+/* Moteur de calcul : débit de génération maximal théorique (tokens/s, 1 requête).
+ * Unités internes : Go (1e9 octets), Go/s, secondes.
+ */
+(function (root) {
+  const GIB = 1.073741824; // Gio -> Go
+  const PCIE_LANE = { 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938 }; // Go/s par ligne et par sens
+
+  /* Un modèle = son architecture (config.json officiel) + ses quantifications 3 et 4 bits.
+   * Tailles en Go lues dans les en-têtes GGUF d'Unsloth, une ligne par quantification :
+   *   nom, bits, dense (lu en entier), tête de sortie (idem), experts, table de tokens, table n-gram,
+   *   octets par ligne n-gram, tête MTP dense, tête MTP experts
+   * flops : opérations par token (2 par poids utilisé), comptées sur les dimensions des tenseurs.
+   * kvPerToken : couches à cache x têtes KV x 256 x (K+V) x 1 octet (cache KV en int8, clés d'indexeur comprises).
+   * hot : [part des experts gardée en VRAM, part des lectures trouvées en VRAM], mesurée par la communauté sur des caches dynamiques.
+   * Les experts utilisés récemment resservent souvent : le moteur les garde en VRAM et remplace les autres au fil du texte.
+   * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
+   * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token. */
+  const FAMILIES = [
+    {
+      id: 'qwen3.8-flash-next', name: 'Qwen3.8-Flash-Next', layers: 48, attnLayers: 12, maxCtx: 262144,
+      experts: 512, expertsUsed: 10, ngramRows: 16,
+      hot: [[0.09, 0.79], [0.257, 0.94], [0.43, 0.987], [1, 1]],
+      kvPerToken: 12288, kvReadTokens: 2048,  // l'attention QSA ne lit que 2048 tokens au plus
+      indexPerToken: 384,                     // clés d'indexeur, 1 pour 4 tokens
+      state: 0.0585, syncBytes: 5120, hopBytes: 20480, mtpInFile: false,
+      flops: { dense: 7.329e9, output: 1.271e9, experts: 4.719e9, state: 0.226e9, mtp: 0.219e9,
+        attnPerKv: 12 * 24 * 256 * 4, indexPerToken: 12 * 4 * 128 * 2 / 4 },
+      quants: [
+        ['UD-IQ3_XXS', 3, 3.480005, 0.521472, 50.292326, 0.521472, 28.800138, 90, 0.0642, 50.292326 / 48],
+        ['UD-Q3_K_XL', 3, 3.617139, 0.521472, 56.177459, 0.337715, 28.800138, 90, 0.0642, 56.177459 / 48],
+        ['UD-IQ4_XS', 4, 3.617139, 0.521472, 60.384870, 0.337715, 28.800138, 90, 0.0642, 60.384870 / 48],
+        ['UD-Q4_K_XL', 4, 4.154724, 0.675430, 77.017907, 0.675430, 28.800138, 90, 0.0642, 77.017907 / 48],
+      ],
+    },
+    {
+      id: 'qwen4-35b-a3b', name: 'Qwen4-35B-A3B', layers: 40, attnLayers: 10, maxCtx: 1048576,
+      experts: 256, expertsUsed: 8, ngramRows: 16,
+      hot: [[0.12, 0.66], [0.233, 0.84], [0.719, 0.993], [1, 1]],
+      kvPerToken: 10240, kvReadTokens: 2048, indexPerToken: 320,
+      state: 0.0315, syncBytes: 4096, hopBytes: 16384, mtpInFile: true,
+      flops: { dense: 3.616e9, output: 1.017e9, experts: 2.013e9, state: 0.126e9, mtp: 0.157e9,
+        attnPerKv: 10 * 16 * 256 * 4, indexPerToken: 10 * 4 * 128 * 2 / 4 },
+      quants: [
+        ['UD-IQ3_XXS', 3, 1.837175, 0.417178, 14.176748, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ3_S', 3, 1.505399, 0.417178, 15.518925, 0.349635, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-Q3_K_XL', 3, 2.020021, 0.417178, 16.139682, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ4_XS', 4, 1.696273, 0.417178, 17.448305, 0.349635, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-IQ4_NL', 4, 2.020021, 0.417178, 18.253611, 0.286065, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-Q4_K_S', 4, 2.020021, 0.417178, 19.327353, 0.286065, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-Q4_K_M', 4, 2.020021, 0.540344, 20.149436, 0.349635, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-Q4_K_XL', 4, 2.020021, 0.417178, 21.390950, 0.286065, 11.520258, 72, 0.040238, 0.553648],
+      ],
+    },
+    {
+      // Modèle dense : tous les poids sont lus à chaque token, et l'attention lit tout le contexte.
+      id: 'qwen3.8-27b', name: 'Qwen3.8-27B', layers: 64, attnLayers: 16, maxCtx: 262144,
+      experts: 1, expertsUsed: 0, ngramRows: 0,
+      kvPerToken: 32768, kvReadTokens: Infinity, indexPerToken: 0,
+      state: 0.0755, syncBytes: 10240, hopBytes: 10240, mtpInFile: true,
+      flops: { dense: 48.706e9, output: 2.543e9, experts: 0, state: 0.302e9, mtp: 0.849e9,
+        attnPerKv: 16 * 24 * 256 * 4, indexPerToken: 0 },
+      quants: [
+        ['UD-IQ3_XXS', 3, 9.440516, 0.715162, 0, 0.417178, 0, 0, 0.351009, 0],
+        ['UD-IQ3_S', 3, 10.258487, 0.874086, 0, 0.546304, 0, 0, 0.351009, 0],
+        ['UD-Q3_K_XL', 3, 11.363998, 0.874086, 0, 0.546304, 0, 0, 0.351009, 0],
+        ['UD-IQ4_XS', 4, 12.570515, 0.874086, 0, 0.546304, 0, 0, 0.351009, 0],
+        ['UD-Q4_K_S', 4, 13.406960, 1.042944, 0, 0.546304, 0, 0, 0.351009, 0],
+        ['Q4_0', 4, 14.022179, 1.042944, 0, 0.715162, 0, 0, 0.265198, 0],
+        ['UD-Q4_K_M', 4, 14.444149, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
+        ['Q4_1', 4, 15.403678, 1.042944, 0, 0.794624, 0, 0, 0.288463, 0],
+        ['UD-Q4_K_XL', 4, 15.539296, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
+      ],
+    },
+  ];
+  const MODELS = FAMILIES.flatMap(({ quants, ...family }) => quants.map(
+    ([quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts]) => ({
+      ...family, family: family.id, id: family.id + '-' + quant.toLowerCase().replace('ud-iq4_xs', 'iq4xs'),
+      quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts,
+      file: dense + output + expertsSize + tokenEmbd + ngram + (family.mtpInFile ? mtpDense + mtpExperts : 0),
+    })));
+  const DEFAULT_MODEL = MODELS[2]; // Qwen3.8-Flash-Next UD-IQ4_XS
+
+  /* ---- Simplexe dense à deux phases (règle de Bland) : min c.x, A x (<=|=) b, x >= 0, b >= 0 ---- */
+  function simplex(c, rows) {
+    const n = c.length, m = rows.length, EPS = 1e-9;
+    const nSlack = rows.filter(r => !r.eq).length, nArt = rows.filter(r => r.eq).length;
+    const W = n + nSlack + nArt;
+    const T = [], basis = [];
+    let s = n, a = n + nSlack;
+    for (const r of rows) {
+      const line = new Float64Array(W + 1);
+      for (let j = 0; j < n; j++) line[j] = r.a[j] || 0;
+      line[W] = r.b;
+      // Mise à l'échelle : sans elle, des Go et des microsecondes dans le même tableau faussent les pivots.
+      const big = Math.max(...line.map(Math.abs)) || 1;
+      for (let j = 0; j <= W; j++) line[j] /= big;
+      if (r.eq) { line[a] = 1; basis.push(a++); } else { line[s] = 1; basis.push(s++); }
+      T.push(line);
+    }
+    const run = (cost, limit) => {
+      const z = new Float64Array(W + 1);
+      for (let j = 0; j <= W; j++) {
+        z[j] = j < W ? cost[j] : 0;
+        for (let i = 0; i < m; i++) z[j] -= cost[basis[i]] * T[i][j];
+      }
+      for (let it = 0; it < 5000; it++) {
+        let e = -1;
+        for (let j = 0; j < limit; j++) if (z[j] < -EPS) { e = j; break; }
+        if (e < 0) return -z[W];
+        let l = -1, best = Infinity;
+        for (let i = 0; i < m; i++) if (T[i][e] > EPS) {
+          const q = T[i][W] / T[i][e];
+          if (q < best - 1e-13 || (q <= best + 1e-13 && basis[i] < basis[l])) { best = q; l = i; }
+        }
+        if (l < 0) return -Infinity;
+        const p = T[l][e];
+        for (let j = 0; j <= W; j++) T[l][j] /= p;
+        for (let i = 0; i < m; i++) if (i !== l && T[i][e] !== 0) {
+          const f = T[i][e];
+          for (let j = 0; j <= W; j++) T[i][j] -= f * T[l][j];
+        }
+        const f = z[e];
+        for (let j = 0; j <= W; j++) z[j] -= f * T[l][j];
+        basis[l] = e;
+      }
+      throw new Error('simplexe : non convergé');
+    };
+    const c1 = new Float64Array(W); for (let j = n + nSlack; j < W; j++) c1[j] = 1;
+    if (run(c1, W) > 1e-7) return null;
+    const c2 = new Float64Array(W); for (let j = 0; j < n; j++) c2[j] = c[j];
+    // Une variable artificielle restée en base vaut 0 : on la chasse si possible.
+    for (let i = 0; i < m; i++) if (basis[i] >= n + nSlack) {
+      const e = T[i].findIndex((v, j) => j < n + nSlack && Math.abs(v) > EPS);
+      if (e < 0) continue;
+      const p = T[i][e];
+      for (let j = 0; j <= W; j++) T[i][j] /= p;
+      for (let k = 0; k < m; k++) if (k !== i && T[k][e] !== 0) {
+        const f = T[k][e];
+        for (let j = 0; j <= W; j++) T[k][j] -= f * T[i][j];
+      }
+      basis[i] = e;
+    }
+    const value = run(c2, n + nSlack);
+    const x = new Float64Array(n);
+    basis.forEach((b, i) => { if (b < n) x[b] = T[i][W]; });
+    return { x, value };
+  }
+
+  /* Ce que le modèle stocke et lit à chaque passe. read(kind) dépend du support pour la table n-gram. */
+  function workload(model, ctx, mtp) {
+    const n = mtp && mtp.on ? mtp.n : 0;           // tokens proposés par passe
+    const batch = n + 1;                            // tokens vérifiés par passe
+    const p = model.expertsUsed / model.experts;
+    // Experts rangés par popularité : chaque tranche a sa taille, sa part des lectures, et sa probabilité d'être réveillée.
+    const tranches = model.expertsSize ? model.hot.map(([f, h], i) => {
+      const [f0, h0] = i ? model.hot[i - 1] : [0, 0], part = f - f0, load = h - h0, size = model.expertsSize * part;
+      return { size, load, read: size * (1 - Math.pow(1 - Math.min(1, p * load / part), batch)), flops: model.flops.experts * batch * load };
+    }) : [];
+    const kvSize = ctx * model.kvPerToken / 1e9;
+    const items = [
+      { id: 'dense', label: 'Couches denses (attention, routeurs…)', size: model.dense, read: model.dense },
+      { id: 'output', label: 'Tête de sortie', size: model.output, read: model.output * (1 + n) }, // 1 vérification groupée + 1 par brouillon
+      { id: 'experts', label: 'Experts (MoE)', size: model.expertsSize, read: tranches.reduce((s, t) => s + t.read, 0), tranches },
+      { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * Math.min(ctx, model.kvReadTokens) * model.kvPerToken / 1e9) },
+      { id: 'state', label: 'États récurrents + index', size: model.state + ctx * model.indexPerToken / 1e9, read: 2 * model.state * batch + ctx * model.indexPerToken / 1e9 },
+      { id: 'embd', label: 'Embeddings des tokens', size: model.tokenEmbd, read: batch * model.tokenEmbd / 248320, readSsd: batch * 4096 / 1e9 },
+      { id: 'table', label: 'Table n-gram (engram)', size: model.ngram,
+        read: batch * model.ngramRows * model.ngramRowBytes / 1e9, readSsd: batch * model.ngramRows * 4096 / 1e9 },
+    ];
+    if (n) {
+      items.push({ id: 'mtp', label: 'Tête MTP (brouillon)', size: model.mtpDense + model.mtpExperts, read: n * (model.mtpDense + model.mtpExperts * p) });
+    }
+    const f = model.flops, perToken = {
+      dense: f.dense, experts: f.experts, table: 0, embd: 0,
+      ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens), state: f.state + f.indexPerToken * ctx,
+    };
+    for (const it of items) {
+      if (it.id === 'output') it.flops = f.output * (batch + n);
+      else if (it.id === 'mtp') it.flops = n * f.mtp;
+      else it.flops = perToken[it.id] * batch;
+    }
+    let tokens = 1;
+    for (let i = 1, q = 1; i <= n; i++) { q *= mtp.accept; tokens += q; }
+    return { items: items.filter(i => i.size > 0), tokens };
+  }
+
+  const CORE = ['dense', 'output', 'state'];  // sert à toutes les couches
+  const HOT = [...CORE, 'ctx', 'mtp'];        // tout ce qui est lu hors experts et tables
+  const linkBw = (gpu, sys) => {
+    const gen = Math.min(gpu.gen, sys.pcieGen), lanes = Math.min(gpu.lanes, sys.pcieLanes);
+    return PCIE_LANE[gen] * lanes;
+  };
+
+  /* config = { model, ctx, gpus:[{gpu,count}], ram:{gib,mts,channels}, ssd:{bw,count},
+   *            sys:{pcieGen,pcieLanes,bridge,latPcie,latCards (échange entre cartes sans pont),latBridge,latSsd (µs),vramReserve,ramReserve (Gio)}, mtp } */
+  function solve(config) {
+    const { model, ctx, sys } = config;
+    const { items, tokens } = workload(model, ctx, config.mtp);
+    const ramBw = config.ram.mts * 8 * config.ram.channels / 1000;
+    const ramCap = Math.max(0, config.ram.gib - sys.ramReserve) * GIB;
+    const ssdBw = config.ssd.bw * config.ssd.count;
+    const cpu = config.cpu.tflops * 1e12;
+
+    const chips = [];
+    for (const { gpu, count } of config.gpus)
+      for (let i = 0; i < count * gpu.chips; i++) chips.push(gpu);
+    chips.sort((a, b) => b.bw - a.bw || b.mem - a.mem);
+
+    const results = [];
+    const tiers = [];
+    // La table n-gram va toujours sur le SSD s'il y en a un : 16 petites lignes par token, connues à l'avance.
+    // 'table' : le SSD ne garde qu'elle ; 'all' : il peut aussi recevoir des poids qui débordent.
+    const ssdUses = ssdBw <= 0 ? [false] : model.ngram ? ['table', 'all'] : [false, 'all'];
+    for (const useRam of [false, true]) for (const useSsd of ssdUses) {
+      if (useRam && (ramCap <= 0 || ramBw <= 0)) continue;
+      if (!useRam && useSsd === 'all' && ramCap > 0 && ramBw > 0) continue; // la RAM passe avant le SSD
+      tiers.push({ useRam, useSsd });
+    }
+    const total = items.reduce((s, i) => s + i.size, 0);
+
+    for (let k = 0; k <= chips.length; k++) {
+      const used = chips.slice(0, k);
+      const groups = [];
+      for (const g of used) {
+        const last = groups[groups.length - 1];
+        if (last && last.gpu === g) last.n++; else groups.push({ kind: 'gpu', gpu: g, n: 1 });
+      }
+      // Un pont relie deux cartes identiques : elles forment une unité qui se partage chaque couche (unit = 2).
+      const paired = groups.flatMap(g => {
+        const n = sys.bridge && g.gpu.bridge > 0 ? g.n - g.n % 2 : 0;
+        return [...(n ? [{ ...g, n, unit: 2 }] : []), ...(g.n > n ? [{ ...g, n: g.n - n }] : [])];
+      });
+      const hasPairs = paired.some(g => g.unit === 2);
+      const pair = k === 2 && hasPairs;
+      for (const { useRam, useSsd } of tiers) for (const [mode, pin] of modesFor(k, useRam || useSsd, hasPairs && !pair)) {
+        const devs = (mode.startsWith('pairs') ? paired : groups).map(g => ({ unit: 1, ...g, label: g.gpu.name, cap: Math.max(0, g.gpu.mem - sys.vramReserve) * GIB * g.n, bw: g.gpu.bw }));
+        if (useRam) devs.push({ kind: 'ram', n: 1, label: 'RAM', cap: ramCap, bw: ramBw, unit: 1 });
+        if (useSsd) devs.push({ kind: 'ssd', n: 1, label: 'SSD', cap: Infinity, bw: ssdBw, unit: 1 });
+        if (!devs.length) continue;
+        if (devs.reduce((s, d) => s + d.cap, 0) < total) continue;
+        const r = place(items, devs, mode, used, pin, useSsd, k < 2 || pair || mode === 'gpuparallel');
+        if (r) results.push(finish(r, devs, mode, k, used));
+      }
+    }
+    if (!results.length) return { ok: false, total, tokens, items, ramBw, ssdBw };
+    results.sort((a, b) => a.time - b.time);
+    const best = results[0];
+    const byMode = {};
+    for (const r of results) byMode[r.mode] ??= r;
+    // Avec plusieurs cartes : meilleure répartition en parallèle et meilleure à la chaîne, pour montrer laquelle est rentable.
+    const shares = r => r.mode === 'parallel' || r.mode === 'gpuparallel';
+    const multi = { parallel: results.find(r => r.k > 1 && shares(r)), chain: results.find(r => r.k > 1 && !shares(r)) };
+    return { ok: true, best, byMode, multi, prefill: prefill(best, chips.slice(0, best.k)), total, items, tokens, ramBw, ssdBw, tps: tokens / best.time };
+
+    /* Toutes les répartitions sont essayées, la plus rapide gagne. En parallèle, les cartes se partagent chaque couche mais
+     * paient deux échanges par couche (latCards sans pont) : rentable seulement si les couches sont assez longues à lire. */
+    function modesFor(k, hasHost, pairs) {
+      const modes = [['pipeline', false]];
+      if (pairs) modes.push(['pairs', false]);
+      if (k > 1 && hasHost) modes.push(['gpuparallel', false]);
+      const par = [...(k > 1 || hasHost ? ['parallel'] : []), ...(k > 1 && hasHost ? ['hostparallel'] : []), ...(pairs && hasHost ? ['pairshost'] : [])];
+      for (const m of par) {
+        modes.push([m, false]);
+        // Variantes : blocs gardés en VRAM pour que l'attention s'échange surtout entre cartes, sans attendre la RAM.
+        if (k > 0 && hasHost) modes.push([m, CORE], [m, HOT]);
+      }
+      return modes;
+    }
+
+    /* Lecture d'un prompt de ctx tokens : les poids sont lus une fois, le calcul est fait pour chaque token.
+     * Borne : tous les composants travaillent en même temps, étages décalés comme dans une chaîne de montage. */
+    function prefill(best, used) {
+      const N = ctx, f = model.flops, near = Math.min(N, model.kvReadTokens);
+      const avgKv = (near * near / 2 + (N - near) * near) / N;
+      const work = { dense: N * f.dense, output: f.output, experts: N * f.experts, ctx: N * f.attnPerKv * avgKv, state: N * (f.state + f.indexPerToken * N / 2) };
+      const touched = 1 - Math.pow(1 - model.expertsUsed / model.experts, N);
+      const total = Object.values(work).reduce((s, v) => s + v, 0);
+      // Table n-gram sur le SSD : 16 lectures de 4 Kio par token du prompt.
+      const tableSsd = best.alloc.some(a => a.dev.kind === 'ssd' && a.parts.some(p => p.id === 'table' && p.size > 1e-6)) ? N * model.ngramRows * 4096 / 1e9 : 0;
+      let hostBytes = 0, ssdBytes = 0, hostWork = 0, vram = 0, gpuBytes = 0;
+      for (const a of best.alloc) {
+        let bytes = 0;
+        for (const p of a.parts) {
+          if (!['dense', 'output', 'experts'].includes(p.id)) continue;
+          const b = p.size * (p.id === 'experts' ? touched : 1);
+          bytes += b;
+          if (a.dev.kind !== 'gpu') hostWork += work[p.id] * p.load;
+        }
+        if (a.dev.kind === 'gpu') { vram = Math.max(vram, bytes / a.dev.bw / a.dev.n); gpuBytes += bytes; }
+        else { hostBytes += bytes; if (a.dev.kind === 'ssd') ssdBytes += bytes; }
+      }
+      if (!used.length) hostWork = total;
+      const gpuCalc = used.reduce((s, g) => s + g.calc * 1e12, 0), pcie = used.reduce((s, g) => s + linkBw(g, sys), 0);
+      // y de 0 à 1 : part des poids hors VRAM calculée par le processeur, le reste étant envoyé aux cartes.
+      // y de 1 à 2 : le processeur, plus puissant, prend en plus une part du travail des cartes.
+      const cpuWork = y => Math.min(y, 1) * hostWork + Math.max(0, y - 1) * (total - hostWork);
+      const at = y => [
+        ['Calcul du processeur', cpuWork(y) / cpu], ['Bande passante RAM', ramBw > 0 ? hostBytes / ramBw : 0], ['Bande passante SSD', ssdBw > 0 ? (ssdBytes + tableSsd) / ssdBw : 0],
+        ...(used.length ? [['PCIe', (y < 1 ? (1 - y) * hostBytes : (y - 1) * gpuBytes) / pcie], ['Calcul des cartes', (total - cpuWork(y)) / gpuCalc], ['Bande passante VRAM', vram]] : []),
+      ].reduce((a, b) => (b[1] > a[1] ? b : a));
+      let lo = used.length ? 0 : 1, hi = used.length ? 2 : 1;
+      for (let i = 0; i < 80; i++) {
+        const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3;
+        if (at(a)[1] <= at(b)[1]) hi = b; else lo = a;
+      }
+      const [limit, time] = at((lo + hi) / 2);
+      return { time, tps: N / time, limit, flops: total };
+    }
+
+    /* Place chaque bloc (fractionnable) pour minimiser le temps de lecture. */
+    function place(blocks, devs, mode, used, pin, useSsd, free) {
+      const items = blocks.flatMap(b => b.id === 'experts' ? b.tranches.map(x => ({ ...b, ...x })) : [b]);
+      const I = items.length, D = devs.length;
+      const hostPar = mode === 'hostparallel' || mode === 'pairshost'; // cartes à la chaîne, RAM et SSD en même temps
+      const parallel = devs.map(d => mode === 'parallel' || (d.kind === 'gpu' ? mode === 'gpuparallel' : hostPar));
+      const anyPar = parallel.some(Boolean);
+      const N = I * D + (anyPar ? 2 : 0), tv = I * D;
+      // Dépendance de données : dans chaque couche, les experts attendent l'attention.
+      // Les deux phases s'additionnent ; seul le travail d'une même phase se partage en parallèle.
+      const phase = it => (it.id === 'experts' ? 1 : 0);
+      const c = new Array(N).fill(0), rows = [];
+      // Chaque opération dure le plus long des deux : lire les poids, ou calculer avec.
+      // Cartes capables de se partager des poids envoyés par le PCIe : toutes si le parallèle est permis, sinon une unité.
+      const teams = free ? [{ calc: used.reduce((s, g) => s + g.calc * 1e12, 0), pcie: used.reduce((s, g) => s + linkBw(g, sys), 0) }]
+        : devs.filter(d => d.kind === 'gpu').map(d => ({ calc: d.gpu.calc * 1e12 * d.unit, pcie: linkBw(d.gpu, sys) * d.unit }));
+      // Attente du SSD : une par couche dont il garde les poids, le cache KV ou les experts. La table n-gram est comptée dans finish().
+      const busy = x => Math.min(1, model.expertsUsed * x.load), allBusy = items.reduce((s, x) => s + (x.id === 'experts' ? busy(x) : 0), 0);
+      const waits = i => ({ dense: model.layers, experts: model.layers * busy(i) / allBusy, ctx: model.attnLayers, table: 0 })[i.id] ?? 1;
+      const t = (i, d) => { const ms = rawT(i, d) + (d.kind === 'ssd' ? waits(i) * sys.latSsd / 1000 : 0); return ms < 1e-4 ? 0 : ms; }; // moins de 0,1 µs : négligé, pour la stabilité numérique
+      // Un poids du SSD passe par la RAM (une écriture, une lecture) et occupe le processeur : le SSD ne remplace jamais une RAM libre.
+      const viaRam = i => (i.id === 'table' || !(ramBw > 0) ? 0 : 2 * i.read / ramBw);
+      const rawT = (i, d) => { // ms
+        const read = d.kind === 'ssd' && i.readSsd ? i.readSsd : i.read;
+        if (d.kind === 'gpu') return Math.max(read / d.bw, i.flops / (d.gpu.calc * 1e12)) * 1000;
+        let s = Math.max(read / d.bw, d.kind === 'ssd' ? viaRam(i) : 0, i.flops / cpu);
+        // Processeur trop lent : le moteur peut envoyer les poids aux cartes par le PCIe, si elles sont libres.
+        if (used.length && mode !== 'parallel' && !hostPar) for (const g of teams) s = Math.min(s, Math.max(read / Math.min(d.bw, g.pcie), i.flops / g.calc));
+        return s * 1000;
+      };
+      items.forEach((it, i) => {
+        const a = new Array(N).fill(0);
+        devs.forEach((d, j) => { a[i * D + j] = 1; });
+        rows.push({ a, b: 1, eq: true });
+      });
+      devs.forEach((d, j) => {
+        if (d.cap !== Infinity) {
+          const a = new Array(N).fill(0);
+          items.forEach((it, i) => { a[i * D + j] = it.size; });
+          rows.push({ a, b: d.cap });
+        }
+        if (parallel[j]) {
+          // n puces identiques se partagent la charge du groupe.
+          for (const ph of [0, 1]) {
+            const a = new Array(N).fill(0);
+            items.forEach((it, i) => { if (phase(it) === ph) a[i * D + j] = t(it, d) / d.n; });
+            const ssd = d.kind === 'ram' ? devs.findIndex(x => x.kind === 'ssd') : -1;
+            if (ssd >= 0) items.forEach((it, i) => { if (phase(it) === ph && it.id !== 'table') a[i * D + ssd] = Math.max(viaRam(it), it.flops / cpu) * 1000; });
+            a[tv + ph] = -1;
+            rows.push({ a, b: 0 });
+          }
+        } else if (!hostPar) items.forEach((it, i) => { c[i * D + j] = t(it, d) / d.unit; });
+      });
+      if (hostPar) for (const ph of [0, 1]) { // les temps des cartes s'additionnent
+        const a = new Array(N).fill(0);
+        devs.forEach((d, j) => { if (d.kind === 'gpu') items.forEach((it, i) => { if (phase(it) === ph) a[i * D + j] = t(it, d) / d.unit; }); });
+        a[tv + ph] = -1;
+        rows.push({ a, b: 0 });
+      }
+      const limit = (id, off, b) => { // part du bloc `id` autorisée sur les composants `off`
+        items.forEach((it, i) => {
+          if (it.id !== id) return;
+          const a = new Array(N).fill(0);
+          devs.forEach((d, j) => { if (off(d)) a[i * D + j] = 1; });
+          rows.push({ a, b });
+        });
+      };
+      if (useSsd) {
+        limit('table', d => d.kind !== 'ssd', 0);
+        if (useSsd === 'table') for (const it of blocks) if (it.id !== 'table') limit(it.id, d => d.kind === 'ssd', 0);
+      }
+      if (used.length) {
+        // Le contexte passe avant les experts en VRAM : il n'en sort que s'il n'y tient plus, une fois les couches denses logées.
+        const vram = devs.reduce((s, d) => s + (d.kind === 'gpu' ? d.cap : 0), 0), core = items.reduce((s, i) => s + (CORE.includes(i.id) ? i.size : 0), 0);
+        limit('ctx', d => d.kind !== 'gpu', 1 - Math.min(1, Math.max(0, vram - core) / items.find(i => i.id === 'ctx').size));
+      }
+      if (pin) {
+        const a = new Array(N).fill(0);
+        items.forEach((it, i) => { if (pin.includes(it.id)) devs.forEach((d, j) => { if (d.kind !== 'gpu') a[i * D + j] = 1; }); });
+        rows.push({ a, b: 0 });
+      }
+      if (anyPar) c[tv] = c[tv + 1] = 1;
+      // À temps égal, les experts les plus demandés vont en VRAM, puis en RAM. Coût fictif (ms), retiré du résultat.
+      const tie = (it, d) => (it.id !== 'experts' || d.kind === 'gpu' ? 0 : (d.kind === 'ssd' ? 2e-5 : 1e-5) * it.load);
+      items.forEach((it, i) => devs.forEach((d, j) => { c[i * D + j] += tie(it, d); }));
+      const s = simplex(c, rows);
+      if (!s) return null;
+      const fake = items.reduce((q, it, i) => q + devs.reduce((p, d, j) => p + tie(it, d) * s.x[i * D + j], 0), 0);
+      const alloc = devs.map((d, j) => {
+        // load : part du travail du bloc confiée à ce composant (les tranches d'experts sont regroupées).
+        const parts = blocks.map(b => items.reduce((q, it, i) => {
+          if (it.id !== b.id) return q;
+          const x = s.x[i * D + j];
+          return { ...q, size: q.size + it.size * x, time: q.time + t(it, d) * x / 1000, load: q.load + (it.load ?? 1) * x };
+        }, { id: b.id, label: b.label, size: 0, time: 0, load: 0 }));
+        const read = items.reduce((q, it, i) => q + (d.kind === 'ssd' && it.readSsd ? it.readSsd : it.read) * s.x[i * D + j], 0);
+        const time = parts.reduce((q, p) => q + p.time, 0) / (parallel[j] ? d.n : d.unit || 1);
+        return { dev: d, parts, stored: parts.reduce((q, p) => q + p.size, 0), read, time };
+      });
+      return { alloc, memTime: (s.value - fake) / 1000, phases: anyPar ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
+    }
+
+    /* Ajoute ce que la physique impose en plus : échanges entre cartes, allers-retours CPU, latence SSD. */
+    function finish(r, devs, mode, k, used) {
+      const us = 1e-6;
+      const part = (kind, id) => r.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (id ? a.parts.find(p => p.id === id)?.size || 0 : a.stored), 0);
+      const pcie = k ? Math.min(...used.map(g => linkBw(g, sys))) : Infinity;
+      const samePair = k === 2 && used[0] === used[1] && used[0].bridge > 0;
+      const bridged = samePair && sys.bridge;
+      const link = bridged ? { bw: used[0].bridge, lat: sys.latBridge * us, name: used[0].bridgeName }
+        : { bw: pcie, lat: sys.latCards * us, name: 'PCIe' };
+      const hostWeights = part('ram') + part('ssd') - ['table', 'embd'].reduce((s, id) => s + part('ram', id) + part('ssd', id), 0);
+      const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1;
+      const drafts = batch - 1; // la tête MTP est une couche de plus, exécutée une fois par token proposé
+      const syncs = 2 * (model.layers + drafts);
+      // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
+      const missed = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
+      const missLayers = missed > 1e-6 ? model.layers * (1 - Math.pow(1 - Math.min(1, missed), model.expertsUsed * batch)) : 0;
+      const onHost = id => part('ram', id) + part('ssd', id) > 1e-6;
+      // Couches dont l'attention dépend de la RAM : toutes, ou seulement celles qui ont un cache KV.
+      const hostLayers = CORE.some(onHost) ? model.layers : Math.min(model.layers, (onHost('ctx') ? model.attnLayers : 0) + (onHost('mtp') ? batch - 1 : 0));
+      const cost = (l, bytes) => l.lat + bytes * batch / 1e9 / l.bw;
+      const host = { bw: pcie, lat: sys.latPcie * us };
+      const chain = mode !== 'parallel' && mode !== 'gpuparallel';
+      // Échange moyen par étape dans les paires pontées, selon la part du modèle qu'elles portent.
+      const layerPart = a => a.parts.filter(p => p.id === 'dense' || p.id === 'experts').reduce((s, p) => s + p.size, 0);
+      const pairSync = r.alloc.filter(a => a.dev.unit === 2).reduce((s, a) => s + layerPart(a) / (model.dense + model.expertsSize)
+        * cost({ bw: a.dev.gpu.bridge, lat: sys.latBridge * us }, model.syncBytes), 0);
+      const hops = chain ? devs.filter(d => d.kind === 'gpu').reduce((s, d) => s + d.n / d.unit, 0) - 1 : 0;
+      let linkTime = Math.max(0, hops) * cost(bridged ? link : { bw: pcie, lat: sys.latPcie * us }, model.hopBytes);
+      if (mode === 'parallel' || mode === 'hostparallel' || mode === 'pairshost') {
+        // Deux échanges par couche : après l'attention, puis après les experts.
+        // Le processeur n'y participe que s'il a calculé une partie de l'étape.
+        const gpuSync = chain ? pairSync : k > 1 ? cost(link, 2 * model.syncBytes * (k - 1) / k) : 0;
+        const hostSync = k ? cost(host, 2 * model.syncBytes) : 0;
+        linkTime += hostLayers * Math.max(gpuSync, hostSync) + (model.layers - hostLayers + 2 * drafts) * gpuSync
+          + model.layers * gpuSync + (model.expertsSize ? missLayers : CORE.some(onHost) ? model.layers : 0) * Math.max(0, hostSync - gpuSync);
+      } else {
+        linkTime += syncs * (mode === 'gpuparallel' ? cost(link, 2 * model.syncBytes * (k - 1) / k) : pairSync);
+        if (k && hostWeights > 1e-6) linkTime += 2 * Math.max(1, missLayers) * cost(host, model.syncBytes);
+      }
+      let ssdLat = 0;
+      if (part('ssd') > 1e-6) {
+        // Table n-gram : lue pendant les 2 premières couches, car elle ne sert qu'à la suivante.
+        if (part('ssd', 'table') > 1e-6) ssdLat += Math.max(0, sys.latSsd * us - r.memTime * 2 / model.layers);
+      }
+      return { ...r, mode, k, link: k > 1 ? link : null, linkTime, ssdLat, time: r.memTime + linkTime + ssdLat };
+    }
+  }
+
+  /* Fenêtre utile : plus grand contexte (au pas de 1024) qui garde au moins DROP de la vitesse d'un contexte court.
+   * La vitesse ne remonte jamais quand le contexte grandit : une dichotomie suffit. */
+  const SHORT_CTX = 4096, CTX_STEP = 1024, DROP = 0.5;
+  function contextWindow(cfg) {
+    const at = ctx => solve({ ...cfg, ctx }), base = at(SHORT_CTX);
+    if (!base.ok) return { ok: false, base };
+    const good = r => r.ok && r.tps >= base.tps * DROP;
+    const max = cfg.model.maxCtx, full = at(max);
+    if (good(full)) return { ok: true, base, ctx: max, at: full, reason: 'max' };
+    let lo = SHORT_CTX / CTX_STEP, hi = max / CTX_STEP, best = base, next = full;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1, r = at(mid * CTX_STEP);
+      if (good(r)) { lo = mid; best = r; } else { hi = mid; next = r; }
+    }
+    return { ok: true, base, ctx: lo * CTX_STEP, at: best, reason: next.ok ? 'drop' : 'memory' };
+  }
+
+  root.LLM = { MODELS, DEFAULT_MODEL, SHORT_CTX, DROP, contextWindow, solve, workload, simplex, linkBw, GIB, PCIE_LANE };
+})(globalThis);
