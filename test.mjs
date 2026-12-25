@@ -43,16 +43,23 @@ test('fenêtre maximale : la bonne frontière, comparée à un balayage complet'
     if (w.ctx < model.maxCtx) { const n = solve({ ...c, ctx: w.ctx + 1024 }); assert(!n.ok || n.tps < w.base.tps * DROP); }
   }
   console.log('    cas vus : ' + Object.keys(seen)); assert(seen.max && seen.drop && seen.memory); });
-test('placement : table engram sur le SSD, contexte en VRAM avant les experts', () => {
-  const o = { ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } }; let full = 0;
-  for (const model of MODELS) for (const g of [[['RX 6800', 2]], [['RTX 5090', 1]], [['RTX 4060', 1]]]) for (const ctx of [4096, 65536, model.maxCtx]) {
-    const r = solve(cfg(g, { ...o, model, ctx })), on = (kind, id) => r.best.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (a.parts.find(p => p.id === id)?.size ?? 0), 0);
+test('placement : contexte en VRAM avant les experts, table engram dans la place libre (VRAM, RAM, puis SSD)', () => {
+  const o = { ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } }; let full = 0; const seen = { gpu: 0, ram: 0, ssd: 0 };
+  for (const model of MODELS) for (const gib of [16, 128]) for (const g of [[['RX 6800', 2]], [['RTX 5090', 1]], [['RTX 4060', 1]], [['RTX PRO 6000 Blackwell', 1]]]) for (const ctx of [4096, 65536, model.maxCtx]) {
+    const r = solve(cfg(g, { ...o, ram: { ...o.ram, gib }, model, ctx })), on = (kind, id) => r.best.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (a.parts.find(p => p.id === id)?.size ?? 0), 0);
     const it = id => r.items.find(i => i.id === id)?.size ?? 0;
-    near(on('ssd', 'table'), it('table')); if (!r.best.k) continue;
-    const vram = r.best.alloc.filter(a => a.dev.kind === 'gpu').reduce((s, a) => s + a.dev.cap, 0), free = vram - it('dense') - it('output') - it('state');
-    assert(on('gpu', 'ctx') >= Math.min(it('ctx'), Math.max(0, free)) - 1e-6, model.id + ' ' + ctx); if (free > it('ctx')) full++;
+    near(on('gpu', 'table') + on('ram', 'table') + on('ssd', 'table'), it('table'));
+    const free = kinds => r.best.alloc.filter(a => kinds.includes(a.dev.kind)).reduce((s, a) => s + a.dev.cap - a.stored, 0);
+    if (on('ram', 'table') > 1e-3) assert(free(['gpu']) < 1e-3, 'VRAM libre ' + model.id);
+    if (on('ssd', 'table') > 1e-3) { assert(r.best.alloc.some(a => a.dev.kind === 'ram')); assert(free(['gpu', 'ram']) < 1e-3, 'place libre ' + model.id); }
+    for (const a of r.best.alloc) assert(a.stored <= a.dev.cap + 1e-6);
+    if (on('ram', 'table') + on('ssd', 'table') > 1e-3 && g[0][1] === 2) near(r.best.alloc.filter(a => a.dev.kind === 'gpu').reduce((s, a) => s + a.dev.n, 0), 2);
+    for (const k in seen) if (on(k, 'table') > 1e-3) seen[k]++;
+    if (!r.best.k) continue;
+    const vram = r.best.alloc.filter(a => a.dev.kind === 'gpu' && !a.dev.extra).reduce((s, a) => s + a.dev.cap, 0), room = vram - it('dense') - it('output') - it('state');
+    assert(on('gpu', 'ctx') >= Math.min(it('ctx'), Math.max(0, room)) - 1e-6, model.id + ' ' + ctx); if (room > it('ctx')) full++;
   }
-  assert(full > 50); });
+  console.log('    table engram : ' + JSON.stringify(seen)); assert(full > 50 && seen.gpu && seen.ram && seen.ssd); });
 test('placement dynamique : SSD seulement si la RAM est pleine, avec les experts les moins demandés', () => {
   let used = 0;
   for (const model of MODELS.filter(m => m.expertsSize)) for (const g of ['RTX 3060 12 Go', 'RTX 4090', 'RX 6800']) for (const n of [1, 2]) for (const gib of [8, 16, 32, 128]) {
@@ -78,6 +85,12 @@ test('mesures de la communauté : aucune ne dépasse le plafond (génération sa
   const pre = [[D, 'UD-Q4_K_XL', 'RTX 5090', 1, 11827, 3841], [F, 'UD-IQ3_XXS', 'RTX 3090', 1, 32512, 2738, ddr4], [Q, 'UD-IQ3_S', 'RTX 3090', 1, 8192, 5200], [Q, 'UD-Q4_K_XL', 'Radeon Pro VII', 2, 21000, 1348]];
   for (const [f, q, g, n, ctx, tps, o] of pre) { const r = solve(cfg([[g, n]], { model: pick(f, q), ...o, ctx })), x = tps / r.prefill.tps;
     console.log('    prompt ' + (n + 'x ' + g).padEnd(18) + String(tps).padStart(5) + ' /' + r.prefill.tps.toFixed(0).padStart(6) + ' = ' + (x * 100).toFixed(0) + ' % ' + r.prefill.limit); assert(x < 1); } });
+test('solveur : pas de vitesse aberrante due aux arrondis (W6800, MTP, peu de RAM)', () => {
+  const model = pick('qwen3.8-flash-next', 'UD-IQ3_XXS');
+  for (const ctx of [16384, 32768]) for (const bw of [3, 7, 14]) for (const pcieGen of [3, 4, 5]) {
+    const r = solve(cfg([['Radeon Pro W6800', 1]], { model, ctx, ram: { gib: 16, mts: 3200, channels: 2 }, cpu: { tflops: 1 }, ssd: { bw, count: 1 }, mtp: { on: true, n: 2, accept: 0.7 }, sys: { pcieGen, vramReserve: 0.5, ramReserve: 4 } }));
+    assert(r.tps > 10 && r.tps < 512 / 3, String(r.tps));
+    for (const m of Object.values(r.byMode)) assert(m.memTime >= Math.max(...m.alloc.map(a => a.time)) * (1 - 1e-6), m.mode); } });
 test('données GPU valides et sans doublon', () => {
   assert.equal(new Set(GPUS.map(g => g.id)).size, GPUS.length);
   for (const g of GPUS) assert(g.mem > 0 && g.bw > 0 && g.gen >= 2 && g.lanes >= 4 && g.calc > 0.5 && g.calc < 600 && g.chips >= 1, g.name);

@@ -216,7 +216,7 @@
         <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein à la génération</span></div>
         <div><b>${fmt(read / r.tokens, 2)} Go</b><span>lus par token</span></div>
         <div><b>${solo(b) ? "Un seul composant" : modeName(b)}</b><span>répartition retenue</span></div></div>
-        ${unused ? `<p class="hint">${unused} puce${unused > 1 ? 's' : ''} graphique${unused > 1 ? 's' : ''} laissée${unused > 1 ? 's' : ''} de côté pour ne pas ralentir l’ensemble.</p>` : ''}`;
+        ${unused ? `<p class="hint">${unused} puce${unused > 1 ? 's' : ''} graphique${unused > 1 ? 's' : ''} laissée${unused > 1 ? 's' : ''} de côté pour ne pas ralentir le calcul. ${unused > 1 ? 'Leur' : 'Sa'} VRAM libre peut garder la table engram.</p>` : ''}`;
 
       const cats = CATS.filter(([, , ids]) => full.items.some(i => ids.includes(i.id)));
       $('legend').innerHTML = cats.map(([k, t]) => `<span><i class="sw" style="background:var(--c-${k})"></i>${t}</span>`).join('');

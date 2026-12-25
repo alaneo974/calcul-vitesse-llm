@@ -80,8 +80,23 @@
     })));
   const DEFAULT_MODEL = MODELS[2]; // Qwen3.8-Flash-Next UD-IQ4_XS
 
-  /* ---- Simplexe dense à deux phases (règle de Bland) : min c.x, A x (<=|=) b, x >= 0, b >= 0 ---- */
+  /* ---- Simplexe dense à deux phases : min c.x, A x (<=|=) b, x >= 0, b >= 0 ----
+   * Chaque solution est vérifiée dans les contraintes de départ. Si les arrondis l'ont faussée, on recommence avec la règle
+   * de Bland, plus lente ; si elle reste fausse, elle est écartée. */
   function simplex(c, rows) {
+    for (const bland of [false, true]) {
+      const s = pivot(c, rows, bland);
+      if (!s) return null;
+      const ok = rows.every(r => {
+        let sum = 0, big = Math.abs(r.b) || 0;
+        for (let j = 0; j < c.length; j++) { const v = (r.a[j] || 0) * s.x[j]; sum += v; big = Math.max(big, Math.abs(r.a[j] || 0), Math.abs(v)); }
+        return (r.eq ? Math.abs(sum - r.b) : sum - r.b) <= 1e-7 * (big || 1);
+      });
+      if (ok && s.x.every(v => v >= -1e-7)) return { x: s.x, value: c.reduce((q, v, j) => q + v * s.x[j], 0) };
+    }
+    return null;
+  }
+  function pivot(c, rows, bland) {
     const n = c.length, m = rows.length, EPS = 1e-9;
     const nSlack = rows.filter(r => !r.eq).length, nArt = rows.filter(r => r.eq).length;
     const W = n + nSlack + nArt;
@@ -105,12 +120,13 @@
       }
       for (let it = 0; it < 5000; it++) {
         let e = -1;
-        for (let j = 0; j < limit; j++) if (z[j] < -EPS) { e = j; break; }
+        // Colonne la plus rentable ; règle de Bland au bout de 500 pivots, pour ne jamais tourner en rond.
+        for (let j = 0, low = -EPS; j < limit; j++) if (z[j] < low) { e = j; if (bland || it > 500) break; low = z[j]; }
         if (e < 0) return -z[W];
         let l = -1, best = Infinity;
         for (let i = 0; i < m; i++) if (T[i][e] > EPS) {
           const q = T[i][W] / T[i][e];
-          if (q < best - 1e-13 || (q <= best + 1e-13 && basis[i] < basis[l])) { best = q; l = i; }
+          if (q < best - 1e-13 || (q <= best + 1e-13 && (bland || it > 500 ? basis[i] < basis[l] : T[i][e] > T[l][e]))) { best = q; l = i; }
         }
         if (l < 0) return -Infinity;
         const p = T[l][e];
@@ -208,7 +224,7 @@
 
     const results = [];
     const tiers = [];
-    // La table n-gram va toujours sur le SSD s'il y en a un : 16 petites lignes par token, connues à l'avance.
+    // La table n-gram part du SSD s'il y en a un, puis rejoint la place restée libre en VRAM ou en RAM (voir settle).
     // 'table' : le SSD ne garde qu'elle ; 'all' : il peut aussi recevoir des poids qui débordent.
     const ssdUses = ssdBw <= 0 ? [false] : model.ngram ? ['table', 'all'] : [false, 'all'];
     for (const useRam of [false, true]) for (const useSsd of ssdUses) {
@@ -276,7 +292,8 @@
       const touched = 1 - Math.pow(1 - model.expertsUsed / model.experts, N);
       const total = Object.values(work).reduce((s, v) => s + v, 0);
       // Table n-gram sur le SSD : 16 lectures de 4 Kio par token du prompt.
-      const tableSsd = best.alloc.some(a => a.dev.kind === 'ssd' && a.parts.some(p => p.id === 'table' && p.size > 1e-6)) ? N * model.ngramRows * 4096 / 1e9 : 0;
+      const onSsd = best.alloc.find(a => a.dev.kind === 'ssd')?.parts.find(p => p.id === 'table')?.size || 0;
+      const tableSsd = onSsd > 1e-6 ? onSsd / model.ngram * N * model.ngramRows * 4096 / 1e9 : 0;
       let hostBytes = 0, ssdBytes = 0, hostWork = 0, vram = 0, gpuBytes = 0;
       for (const a of best.alloc) {
         let bytes = 0;
@@ -406,7 +423,29 @@
         const time = parts.reduce((q, p) => q + p.time, 0) / (parallel[j] ? d.n : d.unit || 1);
         return { dev: d, parts, stored: parts.reduce((q, p) => q + p.size, 0), read, time };
       });
+      settle(alloc, blocks.find(b => b.id === 'table'), chips.slice(used.length));
       return { alloc, memTime: (s.value - fake) / 1000, phases: anyPar ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
+    }
+
+    /* Table n-gram : elle prend la place restée libre, en VRAM puis en RAM, une fois le reste logé. Ses lectures
+     * (quelques Ko par token) ne justifient pas de prendre la place du contexte ou des experts. */
+    function settle(alloc, table, idle) {
+      const ssd = alloc.find(a => a.dev.kind === 'ssd');
+      if (!table || !ssd) return;
+      const extra = [], add = dev => extra.push({ dev: { unit: 1, extra: true, ...dev }, stored: 0, read: 0, time: 0, parts: ssd.parts.map(p => ({ ...p, size: 0, time: 0, load: 0 })) });
+      // Une carte laissée de côté pour le calcul garde sa VRAM disponible.
+      for (const gpu of new Set(idle)) { const n = idle.filter(g => g === gpu).length; add({ kind: 'gpu', gpu, n, label: gpu.name, cap: Math.max(0, gpu.mem - sys.vramReserve) * GIB * n, bw: gpu.bw }); }
+      alloc.splice(alloc.findLastIndex(a => a.dev.kind === 'gpu') + 1, 0, ...extra.splice(0));
+      if (ramCap > 0 && ramBw > 0 && !alloc.some(a => a.dev.kind === 'ram')) { add({ kind: 'ram', n: 1, label: 'RAM', cap: ramCap, bw: ramBw }); alloc.splice(alloc.indexOf(ssd), 0, ...extra); }
+      const from = ssd.parts.find(p => p.id === 'table');
+      for (const a of alloc) {
+        const move = Math.min(from.size, a.dev.cap - a.stored);
+        if (a === ssd || move <= 1e-6) continue;
+        const to = a.parts.find(p => p.id === 'table'), x = move / table.size;
+        to.size += move; to.load += x; a.stored += move; a.read += x * table.read;
+        from.size -= move; from.load -= x; ssd.stored -= move; ssd.read -= x * table.readSsd;
+      }
+      for (let i = alloc.length - 1; i >= 0; i--) if (alloc[i].stored < 1e-6 && (alloc[i] === ssd || alloc[i].dev.extra)) alloc.splice(i, 1);
     }
 
     /* Ajoute ce que la physique impose en plus : échanges entre cartes, allers-retours CPU, latence SSD. */
