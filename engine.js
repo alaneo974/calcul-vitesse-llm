@@ -14,7 +14,8 @@
    * hot : [part des experts gardée en VRAM, part des lectures trouvées en VRAM], mesurée par la communauté sur des caches dynamiques.
    * Les experts utilisés récemment resservent souvent : le moteur les garde en VRAM et remplace les autres au fil du texte.
    * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
-   * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token. */
+   * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token.
+   * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes). */
   const FAMILIES = [
     {
       id: 'qwen3.8-flash-next', name: 'Qwen3.8-Flash-Next', layers: 48, attnLayers: 12, maxCtx: 262144,
@@ -71,10 +72,26 @@
         ['UD-Q4_K_XL', 4, 15.539296, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
       ],
     },
+    {
+      // NemoChonk Nano 95B-A7B : 32 couches linéaires (GDP) et 8 d'attention ; 28 sont suivies d'experts, 4 d'un bloc dense.
+      id: 'mistral-5-nano', name: 'Mistral 5 Nano', layers: 40, ffnLayers: 32, moeLayers: 28, attnLayers: 8, maxCtx: 1048576, vocab: 262144,
+      experts: 512, expertsUsed: 10, ngramRows: 0,
+      hot: [[0.146, 0.767], [1, 1]],          // la droite donne 89 % pour 60 % des experts, comme la mesure de Gufo
+      kvPerToken: 4096, kvReadTokens: 2048,   // l'attention DSA ne lit que 2048 tokens au plus
+      indexPerToken: 1024,                    // clés d'indexeur : 8 couches x 128 octets, pour chaque token
+      state: 0.0158, syncBytes: 6144, hopBytes: 18432, mtpInFile: false, // 3 flux résiduels passent d'une carte à l'autre
+      flops: { dense: 6.775e9, output: 1.611e9, experts: 3.523e9, state: 0.094e9, mtp: 0.284e9,
+        attnPerKv: 8 * 16 * 256 * 4, indexPerToken: 8 * 4 * 128 * 2 },
+      quants: [
+        ['UD-IQ3_XXS', 3, 3.028161, 0.553648, 37.245420, 0.553648, 0, 0, 0.088750, 1.711276],
+        ['UD-Q3_K_XL', 3, 3.185402, 0.553648, 45.487227, 0.660603, 0, 0, 0.088750, 1.711276],
+        ['UD-Q4_K_XL', 4, 3.736568, 0.855638, 47.915729, 0.855638, 0, 0, 0.088750, 1.711276],
+      ],
+    },
   ];
   const MODELS = FAMILIES.flatMap(({ quants, ...family }) => quants.map(
     ([quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts]) => ({
-      ...family, family: family.id, id: family.id + '-' + quant.toLowerCase().replace('ud-iq4_xs', 'iq4xs'),
+      ffnLayers: family.layers, moeLayers: family.layers, vocab: 248320, ...family, family: family.id, id: family.id + '-' + quant.toLowerCase().replace('ud-iq4_xs', 'iq4xs'),
       quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts,
       file: dense + output + expertsSize + tokenEmbd + ngram + (family.mtpInFile ? mtpDense + mtpExperts : 0),
     })));
@@ -179,7 +196,7 @@
       { id: 'experts', label: 'Experts (MoE)', size: model.expertsSize, read: tranches.reduce((s, t) => s + t.read, 0), tranches },
       { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * Math.min(ctx, model.kvReadTokens) * model.kvPerToken / 1e9) },
       { id: 'state', label: 'États récurrents + index', size: model.state + ctx * model.indexPerToken / 1e9, read: 2 * model.state * batch + ctx * model.indexPerToken / 1e9 },
-      { id: 'embd', label: 'Embeddings des tokens', size: model.tokenEmbd, read: batch * model.tokenEmbd / 248320, readSsd: batch * 4096 / 1e9 },
+      { id: 'embd', label: 'Embeddings des tokens', size: model.tokenEmbd, read: batch * model.tokenEmbd / model.vocab, readSsd: batch * 4096 / 1e9 },
       { id: 'table', label: 'Table n-gram (engram)', size: model.ngram,
         read: batch * model.ngramRows * model.ngramRowBytes / 1e9, readSsd: batch * model.ngramRows * 4096 / 1e9 },
     ];
@@ -342,7 +359,7 @@
         : devs.filter(d => d.kind === 'gpu').map(d => ({ calc: d.gpu.calc * 1e12 * d.unit, pcie: linkBw(d.gpu, sys) * d.unit }));
       // Attente du SSD : une par couche dont il garde les poids, le cache KV ou les experts. La table n-gram est comptée dans finish().
       const busy = x => Math.min(1, model.expertsUsed * x.load), allBusy = items.reduce((s, x) => s + (x.id === 'experts' ? busy(x) : 0), 0);
-      const waits = i => ({ dense: model.layers, experts: model.layers * busy(i) / allBusy, ctx: model.attnLayers, table: 0 })[i.id] ?? 1;
+      const waits = i => ({ dense: model.layers, experts: model.moeLayers * busy(i) / allBusy, ctx: model.attnLayers, table: 0 })[i.id] ?? 1;
       const t = (i, d) => { const ms = rawT(i, d) + (d.kind === 'ssd' ? waits(i) * sys.latSsd / 1000 : 0); return ms < 1e-4 ? 0 : ms; }; // moins de 0,1 µs : négligé, pour la stabilité numérique
       // Un poids du SSD passe par la RAM (une écriture, une lecture) et occupe le processeur : le SSD ne remplace jamais une RAM libre.
       const viaRam = i => (i.id === 'table' || !(ramBw > 0) ? 0 : 2 * i.read / ramBw);
@@ -460,10 +477,10 @@
       const hostWeights = part('ram') + part('ssd') - ['table', 'embd'].reduce((s, id) => s + part('ram', id) + part('ssd', id), 0);
       const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1;
       const drafts = batch - 1; // la tête MTP est une couche de plus, exécutée une fois par token proposé
-      const syncs = 2 * (model.layers + drafts);
+      const syncs = model.layers + model.ffnLayers + 2 * drafts;
       // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
       const missed = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
-      const missLayers = missed > 1e-6 ? model.layers * (1 - Math.pow(1 - Math.min(1, missed), model.expertsUsed * batch)) : 0;
+      const missLayers = missed > 1e-6 ? model.moeLayers * (1 - Math.pow(1 - Math.min(1, missed), model.expertsUsed * batch)) : 0;
       const onHost = id => part('ram', id) + part('ssd', id) > 1e-6;
       // Couches dont l'attention dépend de la RAM : toutes, ou seulement celles qui ont un cache KV.
       const hostLayers = CORE.some(onHost) ? model.layers : Math.min(model.layers, (onHost('ctx') ? model.attnLayers : 0) + (onHost('mtp') ? batch - 1 : 0));
@@ -482,7 +499,7 @@
         const gpuSync = chain ? pairSync : k > 1 ? cost(link, 2 * model.syncBytes * (k - 1) / k) : 0;
         const hostSync = k ? cost(host, 2 * model.syncBytes) : 0;
         linkTime += hostLayers * Math.max(gpuSync, hostSync) + (model.layers - hostLayers + 2 * drafts) * gpuSync
-          + model.layers * gpuSync + (model.expertsSize ? missLayers : CORE.some(onHost) ? model.layers : 0) * Math.max(0, hostSync - gpuSync);
+          + model.ffnLayers * gpuSync + (model.expertsSize ? missLayers : CORE.some(onHost) ? model.ffnLayers : 0) * Math.max(0, hostSync - gpuSync);
       } else {
         linkTime += syncs * (mode === 'gpuparallel' ? cost(link, 2 * model.syncBytes * (k - 1) / k) : pairSync);
         if (k && hostWeights > 1e-6) linkTime += 2 * Math.max(1, missLayers) * cost(host, model.syncBytes);
