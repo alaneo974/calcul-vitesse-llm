@@ -29,7 +29,7 @@
   const clean = s => { const c = { ...structuredClone(DEFAULT), ...s }; if (!MODELS.some(m => m.id === c.model)) c.model = DEFAULT_MODEL.id; if (!TEXTS[c.text]) c.text = 'chat'; c.gpus = c.gpus.filter(([id]) => byId[id]); return c; };
   let P = { on: false, cur: 0, sets: [clean()] };
   try { const p = JSON.parse(localStorage.getItem(KEY)); if (p) P = { on: !!p.on && p.sets.length > 1, cur: p.on && p.cur ? 1 : 0, sets: p.sets.slice(0, 2).map(clean) }; } catch { /* stockage indisponible */ }
-  let S = P.sets[P.cur];
+  let S = P.sets[P.cur], view = 'calc'; // view : onglet affiché
 
   const opts = (el, list) => { el.innerHTML = list.map(([t, v]) => `<option value="${v}">${t}</option>`).join(''); };
   const model = () => MODELS.find(m => m.id === S.model);
@@ -272,7 +272,7 @@
       $('modes').innerHTML = `<thead><tr><th>Répartition</th><th class="n">Tokens/s</th><th class="n">Lecture</th><th class="n">Échanges</th></tr></thead><tbody>` +
         Object.values(r.byMode).sort((x, y) => x.time - y.time).filter((x, i, all) => all.findIndex(y => modeName(y) === modeName(x)) === i).map(x => `<tr class="${x === b ? 'on' : ''}"><td>${modeName(x)}${x.k < chips.length ? ` (${x.k} puce${x.k > 1 ? 's' : ''} sur ${chips.length})` : ''}</td><td class="n">${speed(r.tokens / x.time)}</td>${[x.memTime + x.ssdLat, x.linkTime].map(v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`).join('')}</tr>`).join('') + '</tbody>';
     }
-    clearTimeout(render.t); clearTimeout(rank.t); render.t = setTimeout(() => { curve(); rank(); }, 120);
+    clearTimeout(render.t); for (const f of [rank, market, buy]) clearTimeout(f.t); render.t = setTimeout(() => { curve(); rank(); market(); buy(); }, 120);
   }
 
   /* Graphique facultatif : calculé seulement quand il est ouvert. */
@@ -315,19 +315,26 @@
   $('curveBox').addEventListener('toggle', curve);
   addEventListener('resize', () => { clearTimeout(curve.t); curve.t = setTimeout(curve, 150); });
 
-  function rank() {
-    clearTimeout(rank.t);
-    if (!$('rankBox').open) return;
-    // Par morceaux de 30 ms, pour ne pas figer la page ; un réglage changé entre-temps annule et recommence.
-    const list = [], cfgs = GPUS.map(g => config([{ gpu: g, count: 1 }], S));
+  /* Longs calculs, par morceaux de 30 ms, pour ne pas figer la page ; un nouvel appel annule le précédent. */
+  function chunks(owner, items, job, progress, done) {
+    clearTimeout(owner.t);
+    const out = [];
     const step = () => {
       const end = performance.now() + 30;
-      while (list.length < GPUS.length && performance.now() < end) { const g = GPUS[list.length], r = solve(cfgs[list.length]); list.push({ g, tps: r.ok ? r.tps : 0, pre: r.ok ? r.prefill.tps : 0 }); }
-      if (list.length === GPUS.length) return showRank(list.sort((a, b) => b.tps - a.tps || b.g.bw - a.g.bw));
-      $('rank').innerHTML = `<tbody><tr><td>Calcul en cours : ${list.length} cartes sur ${GPUS.length}</td></tr></tbody>`;
-      rank.t = setTimeout(step);
+      while (out.length < items.length && performance.now() < end) out.push(job(items[out.length]));
+      if (out.length === items.length) return done(out);
+      progress(out.length, out); owner.t = setTimeout(step);
     };
     step();
+  }
+
+  $('rankSum').textContent = GPUS.length + ' cartes';
+  function rank() {
+    clearTimeout(rank.t);
+    if (!$('rankBox').open || view !== 'calc') return;
+    chunks(rank, GPUS, g => { const r = solve(config([{ gpu: g, count: 1 }], S)); return { g, tps: r.ok ? r.tps : 0, pre: r.ok ? r.prefill.tps : 0 }; },
+      n => { $('rank').innerHTML = `<tbody><tr><td>Calcul en cours : ${n} cartes sur ${GPUS.length}</td></tr></tbody>`; },
+      list => showRank(list.sort((a, b) => b.tps - a.tps || b.g.bw - a.g.bw)));
   }
 
   function showRank(list) {
@@ -337,16 +344,181 @@
   }
   $('rankBox').addEventListener('toggle', rank);
 
+  /* ---- Prix d'occasion ---- */
+  const euro = v => fmt(v, 0) + ' €', priceOf = g => PRICES.cards[g.name], vramOf = g => g.mem * g.chips;
+  // Forme et anneau : dessinés de la même façon dans les graphiques et dans la légende.
+  const mark = (x, y, color, shape, ring, r = 6) => (ring ? `<circle class="ring" cx="${x}" cy="${y}" r="${r + 4}"/>` : '')
+    + (shape === 'square' ? `<rect class="pt" x="${x - r}" y="${y - r}" width="${2 * r}" height="${2 * r}" rx="1.5" fill="${color}"/>`
+      : shape === 'diamond' ? `<path class="pt" d="M${x} ${y - r - 2}l${r + 2} ${r + 2}l${-r - 2} ${r + 2}l${-r - 2} ${-r - 2}z" fill="${color}"/>`
+        : `<circle class="pt" cx="${x}" cy="${y}" r="${r}" fill="${color}"/>`);
+  const icon = (...m) => `<svg width="22" height="22" aria-hidden="true" class="plot">${mark(11, 11, ...m)}</svg>`;
+  function ticks(max, n) {
+    const raw = max / n, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(k => k * mag).find(k => k >= raw);
+    const t = []; for (let v = 0; v <= max * 1.0001; v += step) t.push(v);
+    return t;
+  }
+
+  /* Nuage de points : prix en abscisse, vitesse en ordonnée. pts : { x, y, color, shape, ring, name, tip, dim, rank }.
+   * Les noms sont écrits par ordre de rank, tant qu'ils ne se chevauchent pas ; la bulle d'aide donne les autres. line : points reliés. */
+  function scatter(el, pts, { label, H = 320, line, xTitle = 'Prix d’occasion (€)' }) {
+    const W = Math.max(280, el.clientWidth), L = 52, R = 18, T = 30, B = 44;
+    const xm = Math.max(...pts.map(p => p.x), 1) * 1.08, ym = Math.max(...pts.map(p => p.y), 0.1) * 1.1;
+    const X = v => L + v / xm * (W - L - R), Y = v => H - B - v / ym * (H - T - B), yt = ticks(ym, 4), xt = ticks(xm, W < 500 ? 3 : 6);
+    const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    const taken = pts.map(p => [X(p.x) - 9, Y(p.y) - 9, X(p.x) + 9, Y(p.y) + 9]), names = [];
+    for (const p of [...pts].sort((a, b) => a.rank - b.rank)) {
+      const w = p.name.length * 7 + 4, x = X(p.x), y = Y(p.y);
+      for (const [x0, y0, side] of [[x + 12, y - 8, 'start'], [x - 12 - w, y - 8, 'end'], [x - w / 2, y - 28, 'middle'], [x - w / 2, y + 12, 'middle']]) {
+        const box = [x0, y0, x0 + w, y0 + 16];
+        if (x0 < L + 2 || x0 + w > W || y0 < 14 || y0 + 16 > H - B || taken.some(t => hit(t, box))) continue;
+        taken.push(box); names.push(`<text class="name" x="${side === 'start' ? x0 + 2 : side === 'end' ? x0 + w - 2 : x}" y="${y0 + 12}" text-anchor="${side}">${p.name}</text>`); break;
+      }
+    }
+    el.innerHTML = `<svg width="${W}" height="${H}" role="group" aria-label="${label}">
+      ${yt.map(v => `<line class="g" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${fmt(v, yt[1] % 1 ? 1 : 0)}</text>`).join('')}
+      ${xt.map(v => `<text x="${X(v)}" y="${H - B + 18}" text-anchor="middle">${fmt(v, 0)}</text>`).join('')}
+      <text x="4" y="12">Tokens/s</text><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${xTitle}</text>
+      ${line && line.length > 1 ? `<path class="best" d="${line.map((p, i) => (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join('')}"/>` : ''}
+      ${[...pts].sort((a, b) => b.rank - a.rank).map(p => `<g class="${p.dim ? 'dim' : ''}" data-tip="${p.tip}" ${p.dim ? '' : `tabindex="0" role="img" aria-label="${p.tip}"`}>${mark(X(p.x), Y(p.y), p.color, p.shape, p.ring)}<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="13" fill="transparent"/></g>`).join('')}
+      ${names.join('')}</svg>`;
+  }
+
+  /* Les points qu'aucun autre ne bat : plus rapides que tous ceux qui coûtent autant ou moins. */
+  function frontier(pts, gap = 1) {
+    let top = 0; const out = [];
+    for (const p of [...pts].sort((a, b) => a.x - b.x || b.y - a.y)) if (p.y > top * gap) { out.push(p); top = p.y; }
+    return out;
+  }
+
+  /* Onglet des prix : un graphique par quantité de VRAM. */
+  const GROUPS = [[4, 4, '4 Go'], [8, 8, '8 Go'], [10, 12, '10 à 12 Go'], [16, 16, '16 Go'], [20, 20, '20 Go'], [24, 24, '24 Go'], [32, 32, '32 Go'], [40, 40, '40 Go'], [48, 48, '48 Go'], [72, 96, '72 à 96 Go']];
+  const BRAND = { NVIDIA: 'var(--s3)', AMD: 'var(--s2)' }, SHAPE = { gamer: 'circle', pro: 'square' };
+  const KEYS = [['Marque', [['NVIDIA', 'NVIDIA', icon(BRAND.NVIDIA, 'circle')], ['AMD', 'AMD', icon(BRAND.AMD, 'circle')]]],
+    ['Gamme', [['gamer', 'Gamer (rond)', icon('var(--ink2)', 'circle')], ['pro', 'Pro (carré)', icon('var(--ink2)', 'square')]]],
+    ['Pont entre deux cartes', [['link', 'Avec pont (anneau)', icon('var(--ink2)', 'circle', true)], ['nolink', 'Sans pont', icon('var(--ink2)', 'circle')]]]];
+  const shown = Object.fromEntries(KEYS.flatMap(([, l]) => l.map(([k]) => [k, true])));
+  $('mktKeys').innerHTML = KEYS.map(([t, l]) => `<fieldset><legend>${t}</legend>${l.map(([k, n, i]) => `<label class="check"><input type="checkbox" data-k="${k}" checked><span>${i}${n}</span></label>`).join('')}</fieldset>`).join('');
+  $('mktKeys').addEventListener('change', e => { shown[e.target.dataset.k] = e.target.checked; drawMarket(); });
+  let speeds = null;
+  function market() {
+    clearTimeout(market.t);
+    if (view !== 'price') return;
+    const m = model();
+    $('mktSay').textContent = `Vitesse maximale de ${m.name} ${m.quant} avec une seule carte et le reste de votre configuration. Plus un point est haut et à gauche, meilleur est l’achat.`;
+    chunks(market, GPUS, g => { const r = solve(config([{ gpu: g, count: 1 }], S)); return { g, tps: r.ok ? r.tps : 0 }; },
+      n => { $('mktState').textContent = `Calcul en cours : ${n} cartes sur ${GPUS.length}`; }, list => { speeds = list; drawMarket(); });
+  }
+  const priceText = p => [p.lbc && `Leboncoin ${euro(p.lbc)}`, p.ebay && `eBay ${euro(p.ebay)}${p.sold ? '' : ' (prix demandé)'}`].filter(Boolean).join(', ');
+  function drawMarket() {
+    if (!speeds || view !== 'price') return;
+    const list = speeds.filter(({ g }) => shown[g.vendor] && shown[g.segment] && shown[g.bridge ? 'link' : 'nolink']);
+    const n = list.filter(({ g }) => priceOf(g)).length;
+    $('mktState').textContent = list.length ? `${n} carte${n > 1 ? 's' : ''} avec un prix. Prix relevés le ${PRICES.date}.` : 'Aucune carte : cochez au moins une case par groupe.';
+    $('mkt').innerHTML = $('mktLow').innerHTML = '';
+    const draw = [];
+    for (const [lo, hi, title] of GROUPS) {
+      const all = list.filter(({ g }) => vramOf(g) >= lo && vramOf(g) <= hi); if (!all.length) continue;
+      const priced = all.filter(({ g }) => priceOf(g)), none = all.filter(({ g }) => !priceOf(g)).map(({ g }) => g.name), slow = priced.filter(x => !x.tps).map(({ g }) => g.name);
+      const box = document.createElement(hi < 16 ? 'div' : 'section'); if (hi >= 16) box.className = 'card';
+      box.innerHTML = `<h2>${title} de VRAM</h2><div class="plot"></div>${slow.length ? `<p class="hint">Le modèle ne tient pas avec : ${slow.join(', ')}.</p>` : ''}${none.length ? `<p class="hint">Sans prix d’occasion trouvé : ${none.join(', ')}.</p>` : ''}`;
+      $(hi < 16 ? 'mktLow' : 'mkt').append(box);
+      const pts = priced.filter(x => x.tps).map(({ g, tps }) => ({ x: priceOf(g).price, y: tps, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: !!g.bridge, name: g.name,
+        tip: `${g.name}, ${vramOf(g)} Go : ${speed(tps)} tokens/s pour ${euro(priceOf(g).price)}. ${priceText(priceOf(g))}.${g.bridge ? ' Pont ' + g.bridgeName + ' possible.' : ''}` }));
+      const best = new Set(frontier(pts)); for (const p of pts) p.rank = (best.has(p) ? 0 : 1e6) - p.y / p.x;
+      if (pts.length) draw.push(() => scatter(box.children[1], pts, { label: `Vitesse selon le prix, cartes de ${title}` }));
+      else box.children[1].remove();
+    }
+    draw.forEach(f => f());
+    const rows = [...list].sort((a, b) => vramOf(b.g) - vramOf(a.g) || b.tps - a.tps), cell = v => `<td class="n">${v ? euro(v) : ''}</td>`;
+    $('mktSum').textContent = `${n} cartes sur ${list.length}`;
+    $('mktTable').innerHTML = '<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th><th class="n">Leboncoin</th><th class="n">eBay</th><th class="n">Prix retenu</th><th>Source eBay</th></tr></thead><tbody>' + rows.map(({ g, tps }) => {
+      const p = priceOf(g) || {};
+      return `<tr><td>${g.vendor} ${g.name}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${g.bridgeName}</td><td class="n">${vramOf(g)} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${cell(p.lbc)}${cell(p.ebay)}<td class="n">${p.price ? euro(p.price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
+    }).join('') + '</tbody>';
+  }
+  $('mktSmall').addEventListener('toggle', drawMarket);
+  $('ramTable').innerHTML = '<thead><tr><th>Kit</th><th class="n">Leboncoin</th><th class="n">eBay (ventes conclues)</th><th class="n">Prix retenu</th><th class="n">Par Go</th></tr></thead><tbody>'
+    + PRICES.ram.map(k => `<tr><td>${k.type} ${k.gib} Go (${k.sticks} Go)</td><td class="n">${k.lbc ? euro(k.lbc) : 'non trouvé'}</td><td class="n">${euro(k.ebay)}</td><td class="n">${euro(k.price)}</td><td class="n">${fmt(k.price / k.gib)} €</td></tr>`).join('') + '</tbody>';
+  $('ramPrices').textContent = ['DDR4', 'DDR5'].map(t => `32 Go ${t} : ${euro(PRICES.ramPrice(t, 32).price)}`).join(', ');
+
+  /* Meilleur achat : chaque carte (une ou deux, ajoutées ou à la place des anciennes) et chaque lot de RAM, à partir de la configuration affichée. */
+  const BUY = { add: ['Ajouter des cartes', 'var(--s1)', 'circle'], swap: ['Remplacer les cartes, revente déduite', 'var(--s2)', 'square'], ram: ['Ajouter de la RAM', 'var(--s3)', 'diamond'] };
+  $('buyKeys').innerHTML = Object.values(BUY).map(([n, c, s]) => `<span>${icon(c, s)}${n}</span>`).join('');
+  const solved = new Map(); // vitesses déjà calculées : changer de budget ou de largeur est immédiat
+  function buy() {
+    clearTimeout(buy.t);
+    if (!$('sensBox').open || $('sensCard').hidden || view !== 'calc') return;
+    const budget = +$('budget').value, own = cards(S), base = solve(config(own, S)).tps, items = [];
+    const resale = own.every(({ gpu }) => priceOf(gpu)) ? own.reduce((s, { gpu, count }) => s + priceOf(gpu).price * count, 0) : null;
+    const put = (kind, name, cost, cfg, sure = true) => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure }); };
+    const sure = p => !!(p.sold || p.lbc); // au moins des ventes conclues ou des annonces françaises
+    for (const g of GPUS) for (const n of [1, 2]) {
+      const p = priceOf(g); if (!p) continue;
+      const name = (n > 1 ? n + ' × ' : '') + g.name;
+      if (total() + n <= 8) {
+        const merged = own.map(c => ({ ...c })), same = merged.find(c => c.gpu === g);
+        if (same) same.count += n; else merged.push({ gpu: g, count: n });
+        put('add', name, p.price * n, config(merged, S), sure(p));
+      }
+      if (own.length && resale !== null) put('swap', name, p.price * n - resale, config([{ gpu: g, count: n }], S), sure(p));
+    }
+    const type = S.ch > 2 ? '' : S.mts >= 2133 && S.mts <= 4000 ? 'DDR4' : S.mts >= 4800 && S.mts <= 8000 ? 'DDR5' : '';
+    if (type) for (const gib of [16, 32, 64, 128]) { const lot = PRICES.ramPrice(type, gib); put('ram', `${gib} Go de ${type}`, lot.price, config(own, { ...S, ram: S.ram + gib })); }
+    $('buyNote').textContent = [`Prix relevés le ${PRICES.date}.`, own.length && resale === null ? 'Remplacement non proposé : le prix de revente d’une de vos cartes est inconnu.' : '',
+      type ? '' : 'RAM non proposée : pas de prix relevé pour ce type de mémoire.', 'Vérifiez la place, l’alimentation, les ports PCIe et les emplacements de RAM libres. Le prix du pont, du SSD et du processeur n’est pas compté.', S.bridge ? 'Deux cartes compatibles sont calculées avec leur pont.' : '', '« Prix peu sûr » : seulement quelques annonces eBay, sans vente vérifiée.'].filter(Boolean).join(' ');
+    // Une carte et la RAM d'abord : ce sont les calculs les plus courts, et le graphique se remplit au fur et à mesure.
+    items.sort((a, b) => a.cfg.gpus.reduce((s, c) => s + c.count, 0) - b.cfg.gpus.reduce((s, c) => s + c.count, 0));
+    let next = performance.now() + 700;
+    const draw = (list, busy) => {
+      const verb = { add: 'Ajouter ', swap: own.reduce((s, c) => s + c.count, 0) > 1 ? 'Remplacer vos cartes par ' : 'Remplacer votre carte par ', ram: 'Ajouter ' };
+      const cost = p => (p.cost < 0 ? `${euro(-p.cost)} récupérés` : euro(p.cost));
+      const doubt = p => (p.sure ? '' : ', prix peu sûr');
+      const pts = list.filter(p => p.tps > base * 1.005).map(p => ({ ...p, x: Math.max(0, p.cost), y: p.tps, color: BUY[p.kind][1], shape: BUY[p.kind][2],
+        text: verb[p.kind] + p.name, tip: `${verb[p.kind]}${p.name} : ${speed(p.tps)} tokens/s (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
+      if (!pts.length && busy) { $('buySay').textContent = busy; return; }
+      if (!pts.length) { $('buySay').textContent = 'Aucun achat dans ce budget n’accélère cette configuration.'; $('buy').innerHTML = $('buyTable').innerHTML = ''; return; }
+      // La ligne ne garde que les paliers d'au moins 2 %, pour ne pas payer plus cher un gain invisible.
+      const best = frontier(pts, 1.02), on = new Set(best), start = { x: 0, y: base }, worth = p => (p.y - base) / Math.max(1, p.x);
+      const value = best.reduce((a, p) => (worth(p) > worth(a) ? p : a)), fastest = best[best.length - 1];
+      for (const p of pts) { p.dim = !on.has(p); p.rank = p.dim ? 1e6 - p.y : -p.y; }
+      $('buySay').innerHTML = `Meilleur rapport gain/prix : <b>${value.text}</b>, +${fmt((value.y / base - 1) * 100, 0)} % (${cost(value)}${doubt(value)}).${fastest === value ? '' : ` Le plus rapide dans ce budget : <b>${fastest.text}</b>, +${fmt((fastest.y / base - 1) * 100, 0)} % (${cost(fastest)}${doubt(fastest)}).`}${busy ? ` <span class="sub">${busy}</span>` : ''}`;
+      scatter($('buy'), [...pts.filter(p => p.dim).map(p => ({ ...p, name: '' })), ...pts.filter(p => !p.dim), { ...start, color: 'var(--ink)', shape: 'circle', name: 'Actuel', rank: -Infinity, tip: `Configuration actuelle : ${speed(base)} tokens/s` }],
+        { label: 'Vitesse obtenue selon le prix de l’achat', H: 360, line: [start, ...best], xTitle: 'Prix de l’achat d’occasion (€)' });
+      $('buyTable').innerHTML = '<thead><tr><th>Meilleurs achats</th><th class="n">Prix</th><th class="n">Tokens/s</th><th class="n">Gain</th></tr></thead><tbody>'
+        + best.map(p => `<tr class="${p === value ? 'on' : ''}"><td style="white-space:normal">${p.text}</td><td class="n">${cost(p)}${doubt(p)}</td><td class="n">${speed(p.y)}</td><td class="n">+${fmt((p.y / base - 1) * 100, 0)} %</td></tr>`).join('') + '</tbody>';
+    };
+    chunks(buy, items, x => {
+      const key = JSON.stringify(x.cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v));
+      if (!solved.has(key)) { if (solved.size > 3000) solved.clear(); const r = solve(x.cfg); solved.set(key, r.ok ? r.tps : 0); }
+      return { ...x, tps: solved.get(key) };
+    }, (n, out) => { if (performance.now() > next) { draw(out, `Calcul en cours : ${n} achats sur ${items.length}.`); next = performance.now() + 700; } }, list => draw(list));
+  }
+  $('sensBox').addEventListener('toggle', buy); $('budget').addEventListener('change', buy);
+  addEventListener('resize', () => { clearTimeout(scatter.t); scatter.t = setTimeout(() => { drawMarket(); buy(); }, 200); });
+
+  /* Onglets : le modèle et le reste de la machine se règlent à gauche dans les deux. */
+  function show(v) {
+    view = v;
+    for (const [id, pane, on] of [['tabCalc', 'calcPane', v === 'calc'], ['tabPrice', 'pricePane', v === 'price']]) { $(id).setAttribute('aria-selected', on); $(id).tabIndex = on ? 0 : -1; $(pane).hidden = !on; }
+    $('gpuSec').hidden = $('cmpOn').hidden = v === 'price';
+    try { localStorage.setItem(KEY + '-tab', v); } catch { /* stockage indisponible */ }
+    render();
+  }
+  $('tabCalc').addEventListener('click', () => show('calc')); $('tabPrice').addEventListener('click', () => show('price'));
+  document.querySelector('.tabs').addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { show(view === 'calc' ? 'price' : 'calc'); $(view === 'calc' ? 'tabCalc' : 'tabPrice').focus(); } });
+
   /* Sections dépliées : gardées d'une visite à l'autre. */
   const OPEN = KEY + '-open', boxes = [...document.querySelectorAll('details[id]')];
   try { const open = JSON.parse(localStorage.getItem(OPEN)) || []; for (const d of boxes) d.open = open.includes(d.id); } catch { /* stockage indisponible */ }
   for (const d of boxes) d.addEventListener('toggle', () => { try { localStorage.setItem(OPEN, JSON.stringify(boxes.filter(x => x.open).map(x => x.id))); } catch { /* stockage indisponible */ } });
 
   const tip = $('tip');
-  document.addEventListener('pointermove', e => {
+  for (const type of ['pointermove', 'pointerdown']) document.addEventListener(type, e => {
     const t = e.target.closest?.('[data-tip]');
     tip.style.display = t ? 'block' : 'none';
     if (t) { tip.textContent = t.dataset.tip; tip.style.left = Math.min(e.clientX + 12, innerWidth - 230) + 'px'; tip.style.top = e.clientY + 16 + 'px'; }
   });
-  render();
+  let first = 'calc';
+  try { if (localStorage.getItem(KEY + '-tab') === 'price') first = 'price'; } catch { /* stockage indisponible */ }
+  show(first);
 })();
