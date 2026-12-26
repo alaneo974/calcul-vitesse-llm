@@ -244,6 +244,11 @@ test('le brouillon retenu est le plus rapide de tous les choix possibles', () =>
     const c = cfg(g, { model }), r = solve({ ...c, text }); assert(r.ok && r.tps >= r.plain);
     if (text === 'code') for (const block of [false, true]) for (let n = 1; n <= (block ? 15 : 7); n++)
       assert(solve({ ...c, mtp: { on: true, block, n, accept: LLM.chance(model.accept[text][block ? 'block' : 'mtp']) } }).tps <= r.tps * 1.005, `${model.id} ${block} ${n}`); } });
+test('décodage spéculatif : seules les méthodes cochées servent, et les deux ensemble donnent la plus rapide', () => {
+  for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const text of Object.keys(LLM.TEXTS)) {
+    const f = (mtp, block) => solve(cfg([['RTX 5090', 1]], { model, text, drafts: { mtp, block } })), none = f(false, false), a = f(true, false), b = f(false, true), both = f(true, true);
+    assert(!none.draft && !a.draft?.block && b.draft?.block !== false); near(none.tps, solve(cfg([['RTX 5090', 1]], { model })).tps); near(none.plain, none.tps);
+    near(both.tps, Math.max(a.tps, b.tps)); assert(Math.min(a.tps, b.tps) >= none.tps); } });
 test('Basalt sur RTX 5090 : le plafond est au-dessus de ses mesures, avec et sans brouillon', () => {
   const o = { ctx: 4096, ram: { gib: 96, mts: 6000, channels: 2 }, sys: { vramReserve: 0.5, ramReserve: 4 } };
   // Fiches de jesdga sur Hugging Face, et notes de la version 0.11.0 pour Mistral 5 Nano. Son JSON (1 700) dépasse le calcul : voir « Limite connue ».
