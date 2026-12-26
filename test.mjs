@@ -135,7 +135,7 @@ test('dense sur 2 cartes : la chaîne garde la vitesse d’une carte, le pont la
   const model = pick('qwen3.8-flash-next', 'UD-IQ4_XS'), big = { ...on, model }, four = solve(cfg([['RTX 3090', 4]], big)), s = four.items.reduce((a, i) => a + i.read, 0);
   assert.equal(four.best.mode, 'pairs'); near(four.tps, 2 * 936.2 / s, 5e-3);
   const h = solve(cfg([['RTX 4090', 2]], { ...noSsd, sys: { latCards: 1e6 } })).multi.chain; assert.equal(h.mode, 'pipeline');
-  near(h.memTime, h.alloc.reduce((x, a) => x + a.time, 0), 1e-6); });
+  const all = h.alloc.reduce((x, a) => x + a.time, 0); assert(h.overlap ? h.memTime < all : Math.abs(h.memTime - all) < 1e-6); });
 test('le pont ne ralentit jamais, et accélère les paires compatibles', () => {
   const quad = { ram: { gib: 128, mts: 6000, channels: 4 }, ctx: 262144, mtp: { on: true, n: 3, accept: 0.84 }, sys: { vramReserve: 0.5, ramReserve: 4 }, ssd: { bw: 7.4, count: 1 }, cpu: { tflops: 1.28 } };
   for (const [n, o, strict] of [['Radeon Pro VII', quad, true], ['Radeon Pro VII', { ctx: 262144 }, true], ['RTX 3090', {}, true], ['RTX A6000', noRam, true]]) {
@@ -163,11 +163,11 @@ test('1000 configurations au hasard : les placements respectent toutes les contr
     for (const x of Object.values(r.byMode)) {
       near(x.alloc.reduce((s, a) => s + a.stored, 0), r.total);
       for (const a of x.alloc) { assert(a.stored <= a.dev.cap + 1e-6); for (const p of a.parts) assert(p.size > -1e-6); }
-      // Les temps s'additionnent ; seules les cartes en parallèle comptent pour la plus lente, phase par phase.
-      const time = kinds => x.alloc.filter(a => kinds.includes(a.dev.kind)).reduce((s, a) => s + a.time, 0);
-      near(x.memTime, time(['ram', 'ssd']) + (x.phases ? x.phases[0] + x.phases[1] : time(['gpu'])), 1e-6);
-      if (x.phases) for (const ph of [0, 1]) for (const a of x.alloc) if (a.dev.kind === 'gpu')
-        assert(a.parts.reduce((s, p) => s + ((p.id === 'experts') === (ph === 1) ? p.time : 0), 0) / a.dev.n <= x.phases[ph] + 1e-8); } } });
+      // Les temps s'additionnent, sauf entre cartes en parallèle et, si overlap, entre les experts des cartes et ceux de la RAM.
+      const gp = x.mode === 'gpuparallel', sum = v => v.reduce((p, q) => p + q, 0);
+      const times = (gpu, ex) => x.alloc.filter(a => (a.dev.kind === 'gpu') === gpu).map(a => sum(a.parts.filter(p => (p.id === 'experts') === ex).map(p => p.time)) / (gpu ? (gp ? a.dev.n : a.dev.unit) : 1));
+      const cards = ex => (gp ? Math.max(0, ...times(true, ex)) : sum(times(true, ex))), host = ex => sum(times(false, ex));
+      near(x.memTime, cards(false) + host(false) + (x.overlap ? Math.max(cards(true), host(true)) : cards(true) + host(true)), 1e-6); } } });
 test('optimalité : aucun placement aléatoire valide ne bat le simplexe', () => {
   let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647; let checked = 0;
   for (let k = 0; k < 300; k++) {
@@ -187,18 +187,30 @@ test('optimalité : aucun placement aléatoire valide ne bat le simplexe', () =>
   assert(checked > 5000); console.log('    ' + checked + ' placements comparés'); });
 test('les temps de la VRAM, de la RAM et du SSD s’additionnent (à la main)', () => {
   for (const model of MODELS) for (const gib of [16, 128]) {
-    const r = solve(cfg([['RTX 3090', 1]], { model, ram: { gib, mts: 6000, channels: 2 }, sys: { latSsd: 0 } })), of = k => r.best.alloc.find(a => a.dev.kind === k);
+    const b = solve(cfg([['RTX 3090', 1]], { model, ram: { gib, mts: 6000, channels: 2 }, sys: { latSsd: 0 } })).byMode.pipeline, of = k => b.alloc.find(a => a.dev.kind === k);
     const lent = (a, bw) => a ? a.parts.reduce((s, p) => s + p.time, 0) - a.read / bw : 0; // écart dû au calcul, jamais négatif
     assert(lent(of('gpu'), 936.2) > -1e-5 && lent(of('ram'), 96) > -1e-5, model.id);
-    near(r.best.time, r.best.alloc.reduce((s, a) => s + a.time, 0) + r.best.linkTime + r.best.ssdLat, 1e-6); } });
-test('chaque Go qui passe de la RAM ou du SSD à la VRAM accélère, jusqu’à ce que tout y tienne', () => {
+    near(b.time, b.alloc.reduce((s, a) => s + a.time, 0) + b.linkTime + b.ssdLat, 1e-6); } });
+test('carte et RAM en même temps pour les experts : seulement si c’est plus rapide', () => {
+  const seen = { oui: 0, non: 0 };
+  for (const model of MODELS) for (const g of [[], [['RTX 4060', 1]], [['RTX 5090', 1]], [['RX 6800', 2]]]) for (const tflops of [0.01, 2.56]) {
+    const r = solve(cfg(g, { model, cpu: { tflops } })), t = on => Math.min(...Object.values(r.byMode).filter(x => x.overlap === on).map(x => x.time));
+    near(r.best.time, Math.min(t(true), t(false))); assert(!r.best.overlap || t(true) < t(false), model.id); if (!model.expertsSize) assert(t(true) === Infinity);
+    seen[r.best.overlap ? 'oui' : 'non']++; }
+  console.log('    ' + JSON.stringify(seen)); assert(seen.oui > 5 && seen.non > 5);
+  // À la main : l'attention, puis le plus long entre les experts de la carte et ceux de la RAM.
+  const x = solve(cfg([['RTX 5090', 1]], { ...noSsd, model: pick('mistral-5-nano', 'UD-Q4_K_XL') })).byMode['pipeline+ram'];
+  const [card, ram] = ['gpu', 'ram'].map(k => x.alloc.find(a => a.dev.kind === k)), e = a => a.parts.find(p => p.id === 'experts').time;
+  near(x.memTime, card.time - e(card) + ram.time - e(ram) + Math.max(e(card), e(ram)), 1e-6); });
+test('plus de VRAM ne ralentit jamais, et accélère toujours quand la carte et la RAM travaillent l’un après l’autre', () => {
   for (const model of MODELS) for (const gib of [16, 128]) { let p = 0; const line = [];
     for (const mem of [8, 12, 16, 24, 32, 48, 64, 96]) {
       const r = solve(cfg([], { model, ram: { gib, mts: 6000, channels: 2 }, gpus: [{ gpu: { ...gpu('RTX 5090'), mem }, count: 1 }] }));
       const useful = r.total - model.ngram - model.tokenEmbd; // ces deux tables ne sont presque pas lues
       line.push(r.tps.toFixed(0));
-      if (p && p.useful > p.mem * GIB) assert(r.tps > p.tps * 1.001, `${model.id} ${gib} ${mem} ${line}`); else if (p) assert(r.tps >= p.tps * (1 - 1e-9));
-      p = { tps: r.tps, mem, useful }; }
+      const alone = r.tokens / r.byMode.pipeline.time; assert(!p || r.tps >= p.tps * (1 - 1e-9));
+      if (p && p.useful > p.mem * GIB) assert(alone > p.alone * 1.001, `${model.id} ${gib} ${mem} ${line}`);
+      p = { tps: r.tps, alone, mem, useful }; }
     if (['UD-Q4_K_XL', 'UD-IQ4_XS'].includes(model.quant)) console.log('    ' + model.id.padEnd(30) + ('RAM ' + gib).padEnd(8) + line.join(' ')); } });
 test('calcul : carte lente bornée par ses TFLOPS (à la main)', () => {
   const slow = { ...gpu('RTX PRO 6000 Blackwell'), calc: 0.1 };

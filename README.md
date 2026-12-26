@@ -13,7 +13,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 ## Principe
 
 Pour chaque composant : `temps = max(octets lus ÷ bande passante, opérations ÷ puissance)`.
-Les temps de la VRAM, de la RAM et du SSD s’additionnent, selon les poids rangés dans chacun. Seules les cartes peuvent travailler en parallèle. On ajoute les échanges entre composants.
+Les temps de la VRAM, de la RAM et du SSD s’additionnent, selon les poids rangés dans chacun. Les cartes entre elles, et la carte avec la RAM pour les experts, peuvent travailler en même temps si c’est plus rapide. On ajoute les échanges entre composants.
 Un optimiseur linéaire cherche la répartition la plus rapide. C’est un plafond, pas une prévision.
 
 ## Fichiers

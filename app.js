@@ -19,7 +19,7 @@
   const modeName = x => {
     const host = x.alloc.some(a => a.dev.kind !== 'gpu' && a.parts.some(p => p.id !== 'table' && p.size > 1e-4));
     if (!x.k) return x.alloc.some(a => a.dev.kind === 'ssd' && a.stored > 1e-4) ? 'RAM, puis SSD' : 'RAM seule';
-    return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? ', puis RAM et SSD' : x.k === 1 ? ' seule' : '');
+    return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? (x.overlap ? ', avec la RAM en même temps' : ', puis RAM et SSD') : x.k === 1 ? ' seule' : '');
   };
 
   const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
@@ -237,14 +237,14 @@
           <div class="bar" role="img" aria-label="${name} : ${desc}">${segs.map(([k, t, v]) => `<i data-tip="${t} : ${fmt(v, 2)} Go" style="width:${v / cap * 100}%;background:var(--c-${k})"></i>`).join('')}</div><p class="hint">${desc}</p></div>`;
       }).join('');
 
-      // Le calcul, composant par composant : les cartes en parallèle ne forment qu'une étape, les autres temps s'additionnent.
+      // Le calcul, composant par composant. Les temps s'additionnent, moins ce que le travail simultané fait gagner.
       const rows = b.alloc.filter(a => a.stored > 1e-4).map(a => ({ name: (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label, kind: a.dev.kind, stored: a.stored, read: a.read, time: a.time }));
-      const cardRows = rows.filter(x => x.kind === 'gpu');
-      if (b.mode === 'gpuparallel') cardRows.forEach((x, i) => { x.time = i ? 0 : b.phases[0] + b.phases[1]; });
       const ms = v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`, sum = f => rows.reduce((s, x) => s + f(x), 0);
+      const together = sum(x => x.time) - b.memTime;
       $('split').innerHTML = `<thead><tr><th>Composant</th><th class="n">Poids rangés</th><th class="n">Lus par ${r.draft ? 'passe' : 'token'}</th><th class="n">Temps</th></tr></thead><tbody>`
-        + rows.map((x, i) => `<tr><td>${x.name}</td><td class="n">${fmt(x.stored)} Go</td><td class="n">${fmt(x.read, 3)} Go</td>${b.mode === 'gpuparallel' && x.kind === 'gpu' && i ? '<td class="n">en même temps</td>' : ms(x.time)}</tr>`).join('')
-        + `<tr><td>Échanges et latences</td><td></td><td></td>${ms(Math.max(0, b.time - sum(x => x.time)))}</tr>`
+        + rows.map(x => `<tr><td>${x.name}</td><td class="n">${fmt(x.stored)} Go</td><td class="n">${fmt(x.read, 3)} Go</td>${ms(x.time)}</tr>`).join('')
+        + `<tr><td>Échanges et latences</td><td></td><td></td>${ms(b.linkTime + b.ssdLat)}</tr>`
+        + (together > 5e-6 ? `<tr><td>Gagné en travaillant en même temps</td><td></td><td></td><td class="n">−${fmt(together * 1000, 2)} ms</td></tr>` : '')
         + `<tr class="on"><td>Total : ${r.draft ? fmt(r.tokens, 2) + ' tokens par passe, soit ' : ''}${speed(r.tps)} tokens/s</td><td class="n">${fmt(sum(x => x.stored))} Go</td><td class="n">${fmt(sum(x => x.read), 3)} Go</td>${ms(b.time)}</tr></tbody>`;
       const out = rows.filter(x => x.kind !== 'gpu').reduce((s, x) => s + x.stored, 0);
       $('splitInfo').textContent = !b.k ? '' : out < 1e-3 ? 'Tout est en VRAM : en ajouter n’accélère plus. Il faut une VRAM plus rapide, ou des cartes en parallèle.'
@@ -257,7 +257,7 @@
       $('modes').innerHTML = `<thead><tr><th>Répartition</th><th class="n">Tokens/s</th><th class="n">Lecture</th><th class="n">Échanges</th></tr></thead><tbody>` +
         Object.values(r.byMode).sort((x, y) => x.time - y.time).map(x => `<tr class="${x === b ? 'on' : ''}"><td>${modeName(x)}${x.k < chips.length ? ` (${x.k} puce${x.k > 1 ? 's' : ''} sur ${chips.length})` : ''}</td><td class="n">${speed(r.tokens / x.time)}</td>${[x.memTime + x.ssdLat, x.linkTime].map(v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`).join('')}</tr>`).join('') + '</tbody>';
     }
-    clearTimeout(render.t); render.t = setTimeout(() => { curve(); rank(); }, 120);
+    clearTimeout(render.t); clearTimeout(rank.t); render.t = setTimeout(() => { curve(); rank(); }, 120);
   }
 
   /* Graphique facultatif : calculé seulement quand il est ouvert. */
@@ -301,8 +301,21 @@
   addEventListener('resize', () => { clearTimeout(curve.t); curve.t = setTimeout(curve, 150); });
 
   function rank() {
+    clearTimeout(rank.t);
     if (!$('rankBox').open) return;
-    const list = GPUS.map(g => { const r = solve(config([{ gpu: g, count: 1 }], S)); return { g, tps: r.ok ? r.tps : 0, pre: r.ok ? r.prefill.tps : 0 }; }).sort((a, b) => b.tps - a.tps || b.g.bw - a.g.bw);
+    // Par morceaux de 30 ms, pour ne pas figer la page ; un réglage changé entre-temps annule et recommence.
+    const list = [], cfgs = GPUS.map(g => config([{ gpu: g, count: 1 }], S));
+    const step = () => {
+      const end = performance.now() + 30;
+      while (list.length < GPUS.length && performance.now() < end) { const g = GPUS[list.length], r = solve(cfgs[list.length]); list.push({ g, tps: r.ok ? r.tps : 0, pre: r.ok ? r.prefill.tps : 0 }); }
+      if (list.length === GPUS.length) return showRank(list.sort((a, b) => b.tps - a.tps || b.g.bw - a.g.bw));
+      $('rank').innerHTML = `<tbody><tr><td>Calcul en cours : ${list.length} cartes sur ${GPUS.length}</td></tr></tbody>`;
+      rank.t = setTimeout(step);
+    };
+    step();
+  }
+
+  function showRank(list) {
     const max = list[0].tps;
     $('rank').innerHTML = '<thead><tr><th>Carte</th><th class="n">VRAM</th><th class="n">Go/s</th><th class="n">TFLOPS</th><th class="n">Prompt</th><th class="n">Tokens/s</th><th></th></tr></thead><tbody>' + list.map(({ g, tps, pre }) =>
       `<tr class="${S.gpus.some(x => x[0] === g.id) ? 'on' : ''}"><td>${g.name}</td><td class="n">${g.chips > 1 ? g.chips + ' × ' : ''}${g.mem} Go</td><td class="n">${fmt(g.bw, 0)}</td><td class="n">${fmt(g.calc, g.calc < 10 ? 1 : 0)}</td><td class="n">${pre ? fmt(pre, 0) : ''}</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td><td style="width:80px"><i class="mag" style="width:${max ? tps / max * 70 : 0}px"></i></td></tr>`).join('') + '</tbody>';
