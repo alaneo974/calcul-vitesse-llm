@@ -6,7 +6,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 
 - 4 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano
 - 101 cartes PCIe NVIDIA et AMD à refroidissement actif, d’au moins 400 Go/s, multi-GPU et ponts compris
-- Prix d’occasion (Leboncoin, eBay) des cartes et de la RAM : un graphique vitesse / prix par quantité de VRAM
+- Prix d’occasion (Leboncoin, eBay) des cartes et de la RAM : un graphique vitesse / prix par quantité de VRAM, de 1 à 4 cartes identiques
 - Cartes mères : ports PCIe, second processeur nécessaire ou non, RAM maximale, DDR4 ou DDR5
 - Meilleur achat pour gagner en vitesse selon le budget, carte mère, processeurs et RAM compris si les ports manquent
 - Répartition des poids entre VRAM, RAM et SSD
