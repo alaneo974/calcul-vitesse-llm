@@ -175,21 +175,27 @@
 
     $('modelInfo').textContent = `Fichier de ${fmt(m.file)} Go. ${fmt(full.total)} Go à loger${w.ok ? ' avec la fenêtre pleine' : ''}.`;
     $('ramP').value = RAM.some(x => x[1] === S.mts) ? S.mts : '';
+    // Sections repliées : leur résumé suffit pour lire la configuration.
+    $('cpuSum').textContent = `${S.cores} cœurs, ${num(S.ghz)} GHz`;
+    $('ramSum').textContent = S.ram ? `${num(S.ram)} Go, ${num(S.mts)} MT/s` : 'aucune';
+    $('ssdSum').textContent = `${cfg.ssd.bw ? num(cfg.ssd.bw * cfg.ssd.count) + ' Go/s' : 'sans SSD'}, PCIe ${S.gen}.0`;
     $('cpuInfo').textContent = `Puissance de calcul : ${fmt(cfg.cpu.tflops, 2)} TFLOPS`;
     $('ramInfo').textContent = `Bande passante : ${fmt(r.ramBw)} Go/s`;
 
     $('gpus').innerHTML = S.gpus.length ? S.gpus.map(([id, n], i) => {
       const g = byId[id];
-      return `<div class="gpu"><div><b>${g.name}</b><small>${g.chips > 1 ? g.chips + ' × ' : ''}${g.mem} Go, ${fmt(g.bw, 0)} Go/s, ${fmt(g.calc, g.calc < 10 ? 1 : 0)} TFLOPS, PCIe ${g.gen}.0 x${g.lanes}</small></div>
+      return `<div class="gpu"><div><b>${g.name}</b><small>${g.chips > 1 ? g.chips + ' × ' : ''}${g.mem} Go, ${fmt(g.bw, 0)} Go/s</small></div>
         <div class="step"><button data-a="-" data-i="${i}" aria-label="Retirer une ${g.name}">−</button><b>${n}</b><button data-a="+" data-i="${i}" aria-label="Ajouter une ${g.name}" ${total() >= 8 ? 'disabled' : ''}>+</button></div>
         <button class="x" data-a="x" data-i="${i}" aria-label="Supprimer ${g.name}">×</button></div>`;
     }).join('') : '<p class="hint">Aucune carte : le calcul se fait sur le processeur et la RAM.</p>';
+    $('gpuInfo').innerHTML = S.gpus.map(([id]) => byId[id]).map(g => `<p class="hint">${g.name} : ${fmt(g.calc, g.calc < 10 ? 1 : 0)} TFLOPS, PCIe ${g.gen}.0 x${g.lanes}</p>`).join('');
+    $('gpuBox').hidden = !S.gpus.length;
     $('add').disabled = total() >= 8;
 
     const chips = cfg.gpus.flatMap(({ gpu, count }) => Array(count * gpu.chips).fill(gpu));
     const g0 = chips.find((g, i) => g.bridge > 0 && chips.indexOf(g) !== i), pair = !!g0;
 
-    $('bridge').disabled = !pair;
+    $('bridgeRow').hidden = !pair;
     $('bridge').checked = pair && S.bridge;
     if (pair) {
       const other = solve({ ...cfg, sys: { ...cfg.sys, bridge: !S.bridge } });
@@ -198,7 +204,7 @@
       $('bridgeInfo').textContent = !on.ok ? '' : gain < 0.0005
         ? `Aucun gain du pont ${g0.bridgeName} dans cette configuration.`
         : `${g0.bridgeName} : ${speed(on.tps)} tokens/s avec le pont, ${speed(off.tps)} sans (+${fmt(gain * 100)} %).`;
-    } else $('bridgeInfo').textContent = chips.length < 2 ? 'Il faut deux cartes identiques compatibles.'
+    } else $('bridgeInfo').textContent = chips.length < 2 ? ''
       : (chips.some(g => g.bridge) ? 'Un pont ne relie que deux cartes identiques.' : 'Ces cartes n’ont pas de pont.')
         + ' Les échanges passent par le PCIe.';
     const { parallel: mp, chain: mc } = r.multi || {};
@@ -206,39 +212,45 @@
       ? `Pour ce modèle, le parallèle entre cartes est rentable : ${p} tokens/s, contre ${c} à la chaîne.`
       : `Pour ce modèle, le parallèle entre cartes n’est pas rentable : ${p} tokens/s, contre ${c} à la chaîne.`);
 
-    $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = !r.ok;
+    $('moreBox').hidden = $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = !r.ok;
     // Sans brouillon, le type de texte ne change rien.
     $('textBox').hidden = !S.mtp && !S.dflash; $('textCard').hidden = !r.ok || $('textBox').hidden;
     if (!r.ok) {
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
-      $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale, contexte court (${num(SHORT_CTX)} tokens)</p></div>
-        <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale avant la chute de vitesse</p></div></div>
-        <p style="margin:12px 0 0">${r.draft ? 'Décodage spéculatif : ' + draftName(r) : S.mtp || S.dflash ? 'Aucun brouillon n’accélère cette configuration' : 'Sans décodage spéculatif'}. ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
-        <div class="facts"><div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div>
-        <div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
+      $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
+        <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
+        <div class="facts"><div><b>${r.draft ? draftName(r) : 'Aucun'}</b><span>décodage spéculatif</span></div>
+        <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein principal</span></div>
+        <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div></div>`;
+      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft && (S.mtp || S.dflash) ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
+        <div class="facts"><div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
         <div><b>${full.prefill.limit}</b><span>frein à la lecture du prompt</span></div></div>
         <div class="facts"><div><b>${fmt(b.time * 1000 / r.tokens, 2)} ms</b><span>par token</span></div>
-        <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein à la génération</span></div>
         <div><b>${fmt(read / r.tokens, 2)} Go</b><span>lus par token</span></div>
-        <div><b>${solo(b) ? "Un seul composant" : modeName(b)}</b><span>répartition retenue</span></div></div>
+        <div><b>${solo(b) ? 'Un seul composant' : modeName(b)}</b><span>répartition retenue</span></div></div>
         ${unused ? `<p class="hint">${unused} puce${unused > 1 ? 's' : ''} graphique${unused > 1 ? 's' : ''} laissée${unused > 1 ? 's' : ''} de côté pour ne pas ralentir le calcul. ${unused > 1 ? 'Leur' : 'Sa'} VRAM libre peut garder la table engram.</p>` : ''}`;
+      $('sensSum').textContent = sens[0].gain < 0.0005 ? '' : `${sens[0].name.replace(/ \(.*/, '')} : +${fmt(sens[0].gain * 100, 0)} %`;
+      $('splitSum').textContent = `${fmt(b.time * 1000, 2)} ms par ${r.draft ? 'passe' : 'token'}`;
+      $('modeSum').textContent = solo(b) ? 'Un seul composant' : modeName(b);
 
       const texts = [['Sans brouillon', { ...r, tps: r.plain, tokens: 1, draft: null }], ...Object.entries(TEXTS).map(([id, name]) => [name, id === S.text ? r : solve({ ...cfg, text: id }), id])];
+      $('textSum').textContent = [Math.min, Math.max].map(f => speed(f(...texts.map(x => x[1].tps)))).join(' à ') + ' tokens/s';
       $('texts').innerHTML = '<thead><tr><th>Type de texte</th><th>Méthode la plus rapide</th><th class="n">Tokens par passe</th><th class="n">Tokens/s</th></tr></thead><tbody>'
         + texts.map(([name, x, id]) => `<tr class="${id === S.text ? 'on' : ''}"><td>${name}</td><td>${id ? draftName(x) : 'un token à la fois'}</td><td class="n">${fmt(x.tokens, 2)}</td><td class="n">${speed(x.tps)}</td></tr>`).join('') + '</tbody>';
 
       const cats = CATS.filter(([, , ids]) => full.items.some(i => ids.includes(i.id)));
       $('legend').innerHTML = cats.map(([k, t]) => `<span><i class="sw" style="background:var(--c-${k})"></i>${t}</span>`).join('');
-      $('place').innerHTML = full.best.alloc.map(a => {
+      const places = full.best.alloc.map(a => {
         const cap = isFinite(a.dev.cap) ? a.dev.cap : full.total;
         const segs = cats.map(([k, t, ids]) => [k, t, a.parts.filter(p => ids.includes(p.id)).reduce((s, p) => s + p.size, 0)]).filter(s => s[2] > 1e-4);
-        const name = (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label;
-        const desc = segs.map(([, t, v]) => `${t} ${fmt(v, 2)} Go`).join(', ') || 'vide';
-        return `<div class="dev"><div class="dev-h"><b>${name}</b><span>${fmt(a.stored)} Go${isFinite(a.dev.cap) ? ` sur ${fmt(cap)}` : ''}, ${fmt(a.read, 2)} Go lus par ${r.draft ? 'passe' : 'token'} en ${fmt(a.time * 1000, 2)} ms</span></div>
-          <div class="bar" role="img" aria-label="${name} : ${desc}">${segs.map(([k, t, v]) => `<i data-tip="${t} : ${fmt(v, 2)} Go" style="width:${v / cap * 100}%;background:var(--c-${k})"></i>`).join('')}</div><p class="hint">${desc}</p></div>`;
-      }).join('');
+        const name = (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label, desc = segs.map(([, t, v]) => `${t} ${fmt(v, 2)} Go`).join(', ') || 'vide';
+        return [`<div class="dev"><div class="dev-h"><b>${name}</b><span>${fmt(a.stored)} Go${isFinite(a.dev.cap) ? ` sur ${fmt(cap)}` : ''}</span></div>
+          <div class="bar" role="img" aria-label="${name} : ${desc}">${segs.map(([k, t, v]) => `<i data-tip="${t} : ${fmt(v, 2)} Go" style="width:${v / cap * 100}%;background:var(--c-${k})"></i>`).join('')}</div></div>`,
+          `<p class="hint"><b>${name}</b> : ${desc}. ${fmt(a.read, 2)} Go lus par ${r.draft ? 'passe' : 'token'} en ${fmt(a.time * 1000, 2)} ms.</p>`];
+      });
+      $('place').innerHTML = places.map(x => x[0]).join(''); $('placeInfo').innerHTML = places.map(x => x[1]).join('');
 
       // Le calcul, composant par composant. Les temps s'additionnent, moins ce que le travail simultané fait gagner.
       const rows = b.alloc.filter(a => a.stored > 1e-4).map(a => ({ name: (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label, kind: a.dev.kind, stored: a.stored, read: a.read, time: a.time }));
@@ -258,7 +270,7 @@
       $('sens').innerHTML = '<tbody>' + sens.map(x => `<tr><td>${x.name}</td><td class="n">${x.gain < 0.0005 ? 'aucun gain' : '+' + fmt(x.gain * 100) + ' %'}</td></tr>`).join('') + '</tbody>';
 
       $('modes').innerHTML = `<thead><tr><th>Répartition</th><th class="n">Tokens/s</th><th class="n">Lecture</th><th class="n">Échanges</th></tr></thead><tbody>` +
-        Object.values(r.byMode).sort((x, y) => x.time - y.time).map(x => `<tr class="${x === b ? 'on' : ''}"><td>${modeName(x)}${x.k < chips.length ? ` (${x.k} puce${x.k > 1 ? 's' : ''} sur ${chips.length})` : ''}</td><td class="n">${speed(r.tokens / x.time)}</td>${[x.memTime + x.ssdLat, x.linkTime].map(v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`).join('')}</tr>`).join('') + '</tbody>';
+        Object.values(r.byMode).sort((x, y) => x.time - y.time).filter((x, i, all) => all.findIndex(y => modeName(y) === modeName(x)) === i).map(x => `<tr class="${x === b ? 'on' : ''}"><td>${modeName(x)}${x.k < chips.length ? ` (${x.k} puce${x.k > 1 ? 's' : ''} sur ${chips.length})` : ''}</td><td class="n">${speed(r.tokens / x.time)}</td>${[x.memTime + x.ssdLat, x.linkTime].map(v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`).join('')}</tr>`).join('') + '</tbody>';
     }
     clearTimeout(render.t); clearTimeout(rank.t); render.t = setTimeout(() => { curve(); rank(); }, 120);
   }
@@ -324,6 +336,11 @@
       `<tr class="${S.gpus.some(x => x[0] === g.id) ? 'on' : ''}"><td>${g.name}</td><td class="n">${g.chips > 1 ? g.chips + ' × ' : ''}${g.mem} Go</td><td class="n">${fmt(g.bw, 0)}</td><td class="n">${fmt(g.calc, g.calc < 10 ? 1 : 0)}</td><td class="n">${pre ? fmt(pre, 0) : ''}</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td><td style="width:80px"><i class="mag" style="width:${max ? tps / max * 70 : 0}px"></i></td></tr>`).join('') + '</tbody>';
   }
   $('rankBox').addEventListener('toggle', rank);
+
+  /* Sections dépliées : gardées d'une visite à l'autre. */
+  const OPEN = KEY + '-open', boxes = [...document.querySelectorAll('details[id]')];
+  try { const open = JSON.parse(localStorage.getItem(OPEN)) || []; for (const d of boxes) d.open = open.includes(d.id); } catch { /* stockage indisponible */ }
+  for (const d of boxes) d.addEventListener('toggle', () => { try { localStorage.setItem(OPEN, JSON.stringify(boxes.filter(x => x.open).map(x => x.id))); } catch { /* stockage indisponible */ } });
 
   const tip = $('tip');
   document.addEventListener('pointermove', e => {
