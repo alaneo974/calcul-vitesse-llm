@@ -15,12 +15,11 @@
   // Un seul composant travaille : le SSD qui ne garde que la table engram ne compte pas.
   const solo = b => { const on = b.alloc.filter(a => a.parts.some(p => p.id !== 'table' && p.size > 1e-4)); return on.length === 1 && on[0].dev.n === 1; };
   const num = v => v.toLocaleString('fr-FR');
-  const MODES = { pipeline: 'Tout en chaîne', gpuparallel: 'Cartes en parallèle, puis RAM et SSD', parallel: 'Tout en parallèle',
-    hostparallel: 'Cartes en chaîne, RAM et SSD en parallèle', pairs: 'Paires pontées, en chaîne', pairshost: 'Paires pontées en chaîne, RAM et SSD en parallèle' };
+  const MODES = { pipeline: 'Cartes en chaîne', gpuparallel: 'Cartes en parallèle', pairs: 'Paires pontées, en chaîne' };
   const modeName = x => {
     const host = x.alloc.some(a => a.dev.kind !== 'gpu' && a.parts.some(p => p.id !== 'table' && p.size > 1e-4));
-    if (x.k && !host) return x.k === 1 ? 'Carte seule' : { hostparallel: 'Cartes en chaîne', pipeline: 'Cartes en chaîne', pairs: MODES.pairs, pairshost: MODES.pairs }[x.mode] || 'Cartes en parallèle';
-    return x.k === 1 && x.mode === 'parallel' ? 'Carte, RAM et SSD en parallèle' : MODES[x.mode];
+    if (!x.k) return x.alloc.some(a => a.dev.kind === 'ssd' && a.stored > 1e-4) ? 'RAM, puis SSD' : 'RAM seule';
+    return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? ', puis RAM et SSD' : x.k === 1 ? ' seule' : '');
   };
 
   const DEFAULT = { model: DEFAULT_MODEL.id, mtpOn: false, mtpN: 3, mtpA: 70, gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
@@ -201,7 +200,7 @@
       ? `Pour ce modèle, le parallèle entre cartes est rentable : ${p} tokens/s, contre ${c} à la chaîne.`
       : `Pour ce modèle, le parallèle entre cartes n’est pas rentable : ${p} tokens/s, contre ${c} à la chaîne.`);
 
-    $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = !r.ok;
+    $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = !r.ok;
     if (!r.ok) {
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
@@ -228,6 +227,19 @@
         return `<div class="dev"><div class="dev-h"><b>${name}</b><span>${fmt(a.stored)} Go${isFinite(a.dev.cap) ? ` sur ${fmt(cap)}` : ''}, ${fmt(a.read, 2)} Go lus par ${S.mtpOn ? 'passe' : 'token'} en ${fmt(a.time * 1000, 2)} ms</span></div>
           <div class="bar" role="img" aria-label="${name} : ${desc}">${segs.map(([k, t, v]) => `<i data-tip="${t} : ${fmt(v, 2)} Go" style="width:${v / cap * 100}%;background:var(--c-${k})"></i>`).join('')}</div><p class="hint">${desc}</p></div>`;
       }).join('');
+
+      // Le calcul, composant par composant : les cartes en parallèle ne forment qu'une étape, les autres temps s'additionnent.
+      const rows = b.alloc.filter(a => a.stored > 1e-4).map(a => ({ name: (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label, kind: a.dev.kind, stored: a.stored, read: a.read, time: a.time }));
+      const cardRows = rows.filter(x => x.kind === 'gpu');
+      if (b.mode === 'gpuparallel') cardRows.forEach((x, i) => { x.time = i ? 0 : b.phases[0] + b.phases[1]; });
+      const ms = v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`, sum = f => rows.reduce((s, x) => s + f(x), 0);
+      $('split').innerHTML = `<thead><tr><th>Composant</th><th class="n">Poids rangés</th><th class="n">Lus par ${S.mtpOn ? 'passe' : 'token'}</th><th class="n">Temps</th></tr></thead><tbody>`
+        + rows.map((x, i) => `<tr><td>${x.name}</td><td class="n">${fmt(x.stored)} Go</td><td class="n">${fmt(x.read, 3)} Go</td>${b.mode === 'gpuparallel' && x.kind === 'gpu' && i ? '<td class="n">en même temps</td>' : ms(x.time)}</tr>`).join('')
+        + `<tr><td>Échanges et latences</td><td></td><td></td>${ms(Math.max(0, b.time - sum(x => x.time)))}</tr>`
+        + `<tr class="on"><td>Total : ${speed(r.tps)} tokens/s</td><td class="n">${fmt(sum(x => x.stored))} Go</td><td class="n">${fmt(sum(x => x.read), 3)} Go</td>${ms(b.time)}</tr></tbody>`;
+      const out = rows.filter(x => x.kind !== 'gpu').reduce((s, x) => s + x.stored, 0);
+      $('splitInfo').textContent = !b.k ? '' : out < 1e-3 ? 'Tout est en VRAM : en ajouter n’accélère plus. Il faut une VRAM plus rapide, ou des cartes en parallèle.'
+        : m.expertsSize ? 'Les poids laissés en RAM et sur SSD sont les moins demandés : ils occupent beaucoup de place, mais sont peu lus.' : '';
 
       const hit = hitRate(full);
       $('hitInfo').textContent = hit === null ? '' : hit > 0.9995 ? 'Tous les experts choisis sont trouvés en VRAM.' : `${fmt(hit * 100)} % des experts choisis sont trouvés en VRAM. Le moteur y garde ceux qui ont servi récemment.`;
