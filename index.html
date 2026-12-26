@@ -67,7 +67,7 @@ a{color:var(--accent)}
 .keys svg,.legend svg{flex:none;vertical-align:-3px;margin-right:4px}
 .keys fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px}.keys legend{font-size:13px;color:var(--ink2);padding:0;margin-bottom:4px}
 .plot .pt{stroke:var(--card);stroke-width:2}.plot .ring{fill:none;stroke:var(--ink);stroke-width:1.5}.plot .dim{opacity:.4}.plot .best{fill:none;stroke:var(--ink2);stroke-width:1.5}
-.plot .name{fill:var(--ink);font-size:12px}.plot [tabindex]:focus-visible{outline:2px solid var(--accent)}
+.plot .count{fill:#191919;font-size:12px;font-weight:700}.plot[aria-hidden] .count{fill:var(--card)}.plot .name{fill:var(--ink);font-size:12px}.plot [tabindex]:focus-visible{outline:2px solid var(--accent)}
 .plot+.hint{margin-top:4px}
 </style>
 </head>
@@ -161,8 +161,9 @@ a{color:var(--accent)}
     <div id="splitCard"><details id="splitBox"><summary>D’où vient cette vitesse<span id="splitSum"></span></summary><div class="scroll"><table id="split"></table></div><p class="hint" id="splitInfo"></p></details></div>
     <div id="sensCard"><details id="sensBox"><summary>Quel composant améliorer<span id="sensSum"></span></summary><p class="hint" style="margin:0 0 6px">Gain de vitesse si on doublait un seul composant.</p><table id="sens"></table>
       <h3 style="font-size:15px;margin:20px 0 4px">Le meilleur achat selon le budget</h3>
-      <p class="hint" style="margin:0 0 10px">Vitesse obtenue après l’achat d’occasion d’une ou deux cartes identiques, de RAM ou d’une carte mère. Si les ports manquent, le prix comprend une nouvelle carte mère et ce qu’elle impose. La ligne relie les meilleurs achats : aucun autre ne va plus vite pour moins cher.</p>
-      <div style="max-width:220px;margin-bottom:12px"><label for="budget">Budget maximum</label><select id="budget"><option value="500">500 €</option><option value="1000">1 000 €</option><option value="2000" selected>2 000 €</option><option value="5000">5 000 €</option><option value="10000">10 000 €</option><option value="40000">Sans limite</option></select></div>
+      <p class="hint" style="margin:0 0 10px">Vitesse obtenue après l’achat d’occasion d’une ou plusieurs cartes identiques, de RAM ou d’une carte mère. Si les ports manquent, le prix comprend une nouvelle carte mère et ce qu’elle impose. La ligne relie les meilleurs achats : aucun autre ne va plus vite pour moins cher.</p>
+      <div class="row" style="max-width:460px;margin-bottom:12px"><div><label for="budget">Budget maximum</label><select id="budget"><option value="500">500 €</option><option value="1000">1 000 €</option><option value="2000" selected>2 000 €</option><option value="5000">5 000 €</option><option value="10000">10 000 €</option><option value="40000">Sans limite</option></select></div>
+      <div><label for="buyMax">Cartes achetées (multi-GPU)</label><select id="buyMax"><option value="1">1</option><option value="2" selected>1 ou 2</option><option value="3">1 à 3</option><option value="4">1 à 4</option></select></div></div>
       <div class="legend" id="buyKeys"></div><p id="buySay" aria-live="polite"></p><div id="buy" class="plot"></div>
       <div class="scroll"><table id="buyTable"></table></div><p class="hint" id="buyNote"></p></details></div>
     <div id="modeCard"><details id="modeBox"><summary>Façons de répartir le calcul<span id="modeSum"></span></summary><div class="scroll"><table id="modes"></table></div>
@@ -222,7 +223,7 @@ a{color:var(--accent)}
     <p class="hint" id="mktState" aria-live="polite"></p></section>
   <div id="mkt" class="col"></div>
   <section class="card list">
-    <div><details id="mktSmall"><summary>Cartes de moins de 16 Go<span>graphiques</span></summary><div id="mktLow" class="col"></div></details></div>
+    <div><details id="mktSmall"><summary>Moins de 16 Go de VRAM<span>graphiques</span></summary><div id="mktLow" class="col"></div></details></div>
     <div><details id="mktList"><summary>Tous les prix des cartes<span id="mktSum"></span></summary><div class="scroll tall"><table id="mktTable"></table></div></details></div>
     <div><details id="ramList"><summary>Prix de la RAM DDR4 et DDR5<span id="ramPrices"></span></summary><div class="scroll"><table id="ramTable"></table></div></details></div>
     <div><details id="boardList"><summary>Cartes mères et processeurs<span id="boardPrices"></span></summary><div class="scroll"><table id="boardTable"></table></div></details></div>
@@ -238,5 +239,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=1"></script><script src="prices.js?v=2"></script><script src="engine.js?v=9"></script><script src="app.js?v=10"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=1"></script><script src="prices.js?v=2"></script><script src="engine.js?v=9"></script><script src="app.js?v=11"></script>
 </body></html>
