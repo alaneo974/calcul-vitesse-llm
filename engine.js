@@ -240,13 +240,14 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
   }
 
   const CORE = ['dense', 'output', 'state'];  // sert à toutes les couches
-  const linkBw = (gpu, sys) => {
-    const gen = Math.min(gpu.gen, sys.pcieGen), lanes = Math.min(gpu.lanes, sys.pcieLanes);
+  // slot : le port de la carte mère [génération, lignes] ; sans lui, tous les ports sont pareils (pcieGen, pcieLanes).
+  const linkBw = (gpu, sys, slot) => {
+    const [g, l] = slot || [sys.pcieGen, sys.pcieLanes], gen = Math.min(gpu.gen, g), lanes = Math.min(gpu.lanes, l);
     return PCIE_LANE[gen] * lanes;
   };
 
   /* config = { model, ctx, gpus:[{gpu,count}], ram:{gib,mts,channels}, ssd:{bw,count},
-   *            sys:{pcieGen,pcieLanes,bridge,latPcie,latCards (échange entre cartes sans pont),latBridge,latSsd (µs),vramReserve,ramReserve (Gio)}, mtp } */
+   *            sys:{pcieGen,pcieLanes,slots (facultatif : un port [génération, lignes] par carte, du plus rapide au plus lent),bridge,latPcie,latCards (échange entre cartes sans pont),latBridge,latSsd (µs),vramReserve,ramReserve (Gio)}, mtp } */
   function solve(config) {
     if (config.text) return fastest(config);
     const { model, ctx, sys } = config;
@@ -256,10 +257,10 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     const ssdBw = config.ssd.bw * config.ssd.count;
     const cpu = config.cpu.tflops * 1e12;
 
-    const chips = [];
-    for (const { gpu, count } of config.gpus)
-      for (let i = 0; i < count * gpu.chips; i++) chips.push(gpu);
-    chips.sort((a, b) => b.bw - a.bw || b.mem - a.mem);
+    // La carte la plus rapide prend le port le plus rapide. links : débit PCIe de chaque puce.
+    const cards = config.gpus.flatMap(({ gpu, count }) => Array(count).fill(gpu)).sort((a, b) => b.bw - a.bw || b.mem - a.mem);
+    const chips = cards.flatMap(g => Array(g.chips).fill(g)), links = cards.flatMap((g, i) => Array(g.chips).fill(linkBw(g, sys, sys.slots?.[i])));
+    const slowest = (at, n) => Math.min(...links.slice(at, at + n)), allLinks = n => links.slice(0, n).reduce((s, v) => s + v, 0);
 
     const results = [];
     const tiers = [];
@@ -276,14 +277,14 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     for (let k = 0; k <= chips.length; k++) {
       const used = chips.slice(0, k);
       const groups = [];
-      for (const g of used) {
+      used.forEach((g, at) => {
         const last = groups[groups.length - 1];
-        if (last && last.gpu === g) last.n++; else groups.push({ kind: 'gpu', gpu: g, n: 1 });
-      }
+        if (last && last.gpu === g) last.n++; else groups.push({ kind: 'gpu', gpu: g, n: 1, at });
+      });
       // Un pont relie deux cartes identiques : elles forment une unité qui se partage chaque couche (unit = 2).
       const paired = groups.flatMap(g => {
         const n = sys.bridge && g.gpu.bridge > 0 ? g.n - g.n % 2 : 0;
-        return [...(n ? [{ ...g, n, unit: 2 }] : []), ...(g.n > n ? [{ ...g, n: g.n - n }] : [])];
+        return [...(n ? [{ ...g, n, unit: 2 }] : []), ...(g.n > n ? [{ ...g, n: g.n - n, at: g.at + n }] : [])];
       });
       const hasPairs = paired.some(g => g.unit === 2);
       const pair = k === 2 && hasPairs;
@@ -348,7 +349,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
         else { hostBytes += bytes; if (a.dev.kind === 'ssd') ssdBytes += bytes; }
       }
       if (!used.length) hostWork = total;
-      const gpuCalc = used.reduce((s, g) => s + g.calc * 1e12, 0), pcie = used.reduce((s, g) => s + linkBw(g, sys), 0);
+      const gpuCalc = used.reduce((s, g) => s + g.calc * 1e12, 0), pcie = allLinks(used.length);
       // y de 0 à 1 : part des poids hors VRAM calculée par le processeur, le reste étant envoyé aux cartes.
       // y de 1 à 2 : le processeur, plus puissant, prend en plus une part du travail des cartes.
       const cpuWork = y => Math.min(y, 1) * hostWork + Math.max(0, y - 1) * (total - hostWork);
@@ -373,7 +374,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     /* Temps d'échange PCIe (ms) ajouté par unité de lectures d'experts hors VRAM, quand cette part vaut `missed` (dérivée de finish). */
     function tripPrice(missed, used) {
       const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1, reads = model.expertsUsed * batch;
-      const trip = sys.latPcie * 1e-6 + model.syncBytes * batch / 1e9 / Math.min(...used.map(g => linkBw(g, sys)));
+      const trip = sys.latPcie * 1e-6 + model.syncBytes * batch / 1e9 / slowest(0, used.length);
       return 2 * trip * model.moeLayers * reads * Math.pow(1 - Math.min(1, missed), reads - 1) * 1000;
     }
 
@@ -390,8 +391,8 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       const c = new Array(N).fill(0), rows = [];
       // Chaque opération dure le plus long des deux : lire les poids, ou calculer avec.
       // Cartes capables de se partager des poids envoyés par le PCIe : toutes si le parallèle est permis, sinon une unité.
-      const teams = free ? [{ calc: used.reduce((s, g) => s + g.calc * 1e12, 0), pcie: used.reduce((s, g) => s + linkBw(g, sys), 0) }]
-        : devs.filter(d => d.kind === 'gpu').map(d => ({ calc: d.gpu.calc * 1e12 * d.unit, pcie: linkBw(d.gpu, sys) * d.unit }));
+      const teams = free ? [{ calc: used.reduce((s, g) => s + g.calc * 1e12, 0), pcie: allLinks(used.length) }]
+        : devs.filter(d => d.kind === 'gpu').map(d => ({ calc: d.gpu.calc * 1e12 * d.unit, pcie: slowest(d.at, d.n) * d.unit }));
       // Attente du SSD : une par couche dont il garde les poids, le cache KV ou les experts. La table n-gram est comptée dans finish().
       const busy = x => Math.min(1, model.expertsUsed * x.load), allBusy = items.reduce((s, x) => s + (x.id === 'experts' ? busy(x) : 0), 0);
       const waits = i => ({ dense: model.layers, experts: model.moeLayers * busy(i) / allBusy, ctx: model.attnLayers, table: 0 })[i.id] ?? 1;
@@ -501,7 +502,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     function finish(r, devs, mode, k, used) {
       const us = 1e-6;
       const part = (kind, id) => r.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (id ? a.parts.find(p => p.id === id)?.size || 0 : a.stored), 0);
-      const pcie = k ? Math.min(...used.map(g => linkBw(g, sys))) : Infinity;
+      const pcie = k ? slowest(0, used.length) : Infinity;
       const samePair = k === 2 && used[0] === used[1] && used[0].bridge > 0;
       const bridged = samePair && sys.bridge;
       const link = bridged ? { bw: used[0].bridge, lat: sys.latBridge * us, name: used[0].bridgeName }
