@@ -7,7 +7,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 - 4 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano
 - 259 cartes NVIDIA et AMD à refroidissement actif, multi-GPU et ponts compris
 - Répartition des poids entre VRAM, RAM et SSD
-- Brouillon choisi automatiquement (tête MTP ou bloc DFlash 2), selon le type de texte
+- Décodage spéculatif en option : tête MTP, DFlash 2 ou les deux (le plus rapide est utilisé), selon le type de texte
 - Comparaison de deux configurations
 
 ## Principe

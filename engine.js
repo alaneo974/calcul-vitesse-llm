@@ -540,11 +540,13 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
   /* Le plus rapide pour un type de texte (config.text) : sans brouillon, tête MTP ou bloc, avec le meilleur nombre de tokens.
    * Trop peu de tokens proposés : peu de gain. Trop : on lit des experts pour des tokens rejetés. On sonde, puis on affine. */
   const TEXTS = { chat: 'Conversation', code: 'Code', json: 'Texte structuré (JSON)' };
-  function fastest({ text, ...config }) {
+  /* drafts : méthodes de brouillon permises, { mtp, block } ; les deux si absent. */
+  function fastest({ text, drafts = { mtp: true, block: true }, ...config }) {
     let best = solve({ ...config, mtp: { on: false } });
     if (!best.ok) return best;
     const plain = best.tps;
     for (const [block, max, probes] of [[false, 7, [1, 3, 6]], [true, 15, [2, 5, 9, 15]]]) {
+      if (!drafts[block ? 'block' : 'mtp']) continue;
       const accept = chance(text === 'json' ? JSON_ACCEPT : config.model.accept[text][block ? 'block' : 'mtp']), seen = {};
       const at = n => seen[n] ??= { ...solve({ ...config, mtp: { on: true, block, n, accept } }), draft: { block, n, accept } };
       const speed = n => (at(n).ok ? at(n).tps : 0);
