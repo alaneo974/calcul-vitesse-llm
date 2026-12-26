@@ -1,5 +1,5 @@
 (function () {
-  const { MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow } = LLM;
+  const { TEXTS, MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow } = LLM;
   const $ = id => document.getElementById(id);
   const fmt = (v, d = 1) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
   const speed = v => fmt(v, v < 1000 ? 1 : 0);
@@ -9,7 +9,7 @@
     ['DDR5-4800', 4800], ['DDR5-5200', 5200], ['DDR5-5600', 5600], ['DDR5-6000', 6000], ['DDR5-6400', 6400], ['DDR5-7200', 7200], ['DDR5-8000', 8000], ['MRDIMM-8800', 8800], ['MRDIMM-12800', 12800]];
   const CHANNELS = [[1, '1'], [2, '2 (PC classique)'], [4, '4 (Threadripper)'], [6, '6 (Xeon)'], [8, '8 (Threadripper Pro)'], [12, '12 (EPYC)'], [16, '16 (2 × 8)'], [24, '24 (2 × 12)']];
   const SSD = [['Aucun', 0], ['SATA (0,55 Go/s)', 0.55], ['NVMe 3.0 (3,5 Go/s)', 3.5], ['NVMe 4.0 (7,4 Go/s)', 7.4], ['NVMe 5.0 (14,9 Go/s)', 14.9]];
-  const CATS = [['dense', 'Couches denses', ['dense', 'output', 'state', 'embd']], ['experts', 'Experts (MoE)', ['experts']], ['ctx', 'Contexte', ['ctx']], ['table', 'Table engram (n-gram)', ['table']], ['mtp', 'Tête MTP', ['mtp']]];
+  const CATS = [['dense', 'Couches denses', ['dense', 'output', 'state', 'embd']], ['experts', 'Experts (MoE)', ['experts']], ['ctx', 'Contexte', ['ctx']], ['table', 'Table engram (n-gram)', ['table']], ['mtp', 'Brouillon', ['mtp']]];
   const WHY = { max: 'Le modèle garde plus de la moitié de sa vitesse jusqu’à sa limite de contexte.',
     drop: 'Au-delà, la vitesse passe sous la moitié de celle d’un contexte court.', memory: 'Au-delà, le contexte ne tient plus en mémoire.' };
   // Un seul composant travaille : le SSD qui ne garde que la table engram ne compte pas.
@@ -22,17 +22,18 @@
     return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? ', puis RAM et SSD' : x.k === 1 ? ' seule' : '');
   };
 
-  const DEFAULT = { model: DEFAULT_MODEL.id, mtpOn: false, mtpN: 3, mtpA: 70, gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
+  const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
     cores: 8, ghz: 5, isa: 32, mts: 6000, ch: 2, ram: 96, ssd: 7.4, ssdN: 1, gen: 5, lanes: 16, vres: 0.5, rres: 4, lp: 3, lc: 33, lb: 1.5, ls: 50 };
   // P : une ou deux configurations (A et B). S : celle que le formulaire modifie.
   const KEY = 'vitesse-llm-v2';
-  const clean = s => { const c = { ...structuredClone(DEFAULT), ...s }; if (!MODELS.some(m => m.id === c.model)) c.model = DEFAULT_MODEL.id; c.gpus = c.gpus.filter(([id]) => byId[id]); return c; };
+  const clean = s => { const c = { ...structuredClone(DEFAULT), ...s }; if (!MODELS.some(m => m.id === c.model)) c.model = DEFAULT_MODEL.id; if (!TEXTS[c.text]) c.text = 'chat'; c.gpus = c.gpus.filter(([id]) => byId[id]); return c; };
   let P = { on: false, cur: 0, sets: [clean()] };
   try { const p = JSON.parse(localStorage.getItem(KEY)); if (p) P = { on: !!p.on && p.sets.length > 1, cur: p.on && p.cur ? 1 : 0, sets: p.sets.slice(0, 2).map(clean) }; } catch { /* stockage indisponible */ }
   let S = P.sets[P.cur];
 
   const opts = (el, list) => { el.innerHTML = list.map(([t, v]) => `<option value="${v}">${t}</option>`).join(''); };
   const model = () => MODELS.find(m => m.id === S.model);
+  opts($('text'), Object.entries(TEXTS).map(([id, name]) => [name, id]));
   opts($('family'), [...new Map(MODELS.map(m => [m.family, m.name]))].map(([id, name]) => [name, id]));
   function fillModel() {
     const m = model();
@@ -43,10 +44,10 @@
   opts($('ch'), CHANNELS.map(([v, t]) => [t, v]));
   opts($('ssd'), SSD);
 
-  const NUM = ['cores', 'ghz', 'isa', 'mtpN', 'mtpA', 'mts', 'ch', 'ram', 'ssd', 'ssdN', 'gen', 'lanes', 'vres', 'rres', 'lp', 'lc', 'lb', 'ls'];
+  const NUM = ['cores', 'ghz', 'isa', 'mts', 'ch', 'ram', 'ssd', 'ssdN', 'gen', 'lanes', 'vres', 'rres', 'lp', 'lc', 'lb', 'ls'];
   function fillForm() {
     for (const k of NUM) $(k).value = S[k];
-    $('mtpOn').checked = S.mtpOn;
+    $('text').value = S.text;
     fillModel();
   }
   for (const k of NUM) {
@@ -55,12 +56,13 @@
       if (!isFinite(v)) return;
       if (el.min !== undefined && el.min !== '') v = Math.max(+el.min, v);
       if (el.max !== undefined && el.max !== '') v = Math.min(+el.max, v);
-      if (['mtpN', 'ssdN'].includes(k)) v = Math.round(v);
+      if (k === 'ssdN') v = Math.round(v);
       S[k] = v; render();
     });
     $(k).addEventListener('change', () => { $(k).value = S[k]; });
   }
-  for (const k of ['mtpOn', 'bridge']) $(k).addEventListener('change', () => { S[k] = $(k).checked; render(); });
+  $('bridge').addEventListener('change', () => { S.bridge = $('bridge').checked; render(); });
+  $('text').addEventListener('change', () => { S.text = $('text').value; render(); });
   fillForm();
   $('family').addEventListener('change', () => {
     const list = MODELS.filter(m => m.family === $('family').value), q = model().quant;
@@ -110,7 +112,7 @@
   const config = (gpus, S) => ({
     model: MODELS.find(m => m.id === S.model) || DEFAULT_MODEL, ctx: SHORT_CTX, gpus,
     ram: { gib: S.ram, mts: S.mts, channels: S.ch }, cpu: { tflops: S.cores * S.ghz * S.isa / 1000 }, ssd: { bw: S.ssd, count: S.ssdN },
-    mtp: { on: S.mtpOn, n: S.mtpN, accept: S.mtpA / 100 },
+    text: S.text,
     sys: { pcieGen: S.gen, pcieLanes: S.lanes, bridge: S.bridge, latPcie: S.lp, latCards: S.lc, latBridge: S.lb, latSsd: S.ls, vramReserve: S.vres, ramReserve: S.rres },
   });
 
@@ -133,6 +135,9 @@
   }
   const seconds = t => (t < 1 ? fmt(t * 1000, 0) + ' ms' : fmt(t) + ' s');
 
+  /* La méthode de brouillon retenue, en mots. */
+  const draftName = r => (r.draft ? `${r.draft.block ? 'brouillon en bloc' : 'tête MTP'}, ${r.draft.n} token${r.draft.n > 1 ? 's' : ''} proposé${r.draft.n > 1 ? 's' : ''}` : 'sans brouillon');
+
   function compare(w) {
     $('cmpCard').hidden = $('cmpEdit').hidden = !P.on;
     $('cmpOn').textContent = P.on ? 'Arrêter la comparaison' : 'Comparer deux configurations';
@@ -150,7 +155,8 @@
       return `<tr><td>${name}</td>${v.map((y, i) => `<td class="n">${y === null ? (R[i].r.ok ? 'sans objet' : 'ne tient pas') : show(y)}</td>`).join('')}<td class="n">${d === null ? '' : Math.abs(d) < 0.0005 ? 'identique' : (d > 0 ? '+' : '−') + fmt(Math.abs(d) * 100, Math.abs(d) < 0.1 ? 1 : 0) + (points ? ' points' : ' %')}</td></tr>`;
     };
     $('cmp').innerHTML = `<thead><tr><th></th>${NAMES.map((n, i) => `<th class="n">${n}${P.cur === i ? ' (affichée)' : ''}</th>`).join('')}<th class="n">B par rapport à A</th></tr></thead><tbody>`
-      + text('Modèle', ({ s }) => { const m = MODELS.find(x => x.id === s.model); return `${m.name} ${m.quant}${s.mtpOn ? ', MTP ' + s.mtpN : ''}`; })
+      + text('Modèle', ({ s }) => { const m = MODELS.find(x => x.id === s.model); return `${m.name} ${m.quant}`; })
+      + text('Type de texte', ({ s }) => TEXTS[s.text]) + text('Brouillon', ({ r }) => (r.ok ? draftName(r) : ''))
       + text('Cartes', ({ s }) => s.gpus.map(([id, n]) => (n > 1 ? n + ' × ' : '') + byId[id].name).join(', ') || 'Aucune')
       + text('RAM', ({ s, r }) => `${num(s.ram)} Go, ${fmt(r.ramBw, 0)} Go/s`)
       + line('Vitesse, contexte court', x => x.r.tps, v => `<b>${speed(v)} tokens/s</b>`)
@@ -167,7 +173,6 @@
     compare(w);
 
     $('modelInfo').textContent = `Fichier de ${fmt(m.file)} Go. ${fmt(full.total)} Go à loger${w.ok ? ' avec la fenêtre pleine' : ''}.`;
-    $('mtpBox').hidden = !S.mtpOn; $('mtpBox').style.display = S.mtpOn ? '' : 'none';
     $('ramP').value = RAM.some(x => x[1] === S.mts) ? S.mts : '';
     $('cpuInfo').textContent = `Puissance de calcul : ${fmt(cfg.cpu.tflops, 2)} TFLOPS`;
     $('ramInfo').textContent = `Bande passante : ${fmt(r.ramBw)} Go/s`;
@@ -200,14 +205,14 @@
       ? `Pour ce modèle, le parallèle entre cartes est rentable : ${p} tokens/s, contre ${c} à la chaîne.`
       : `Pour ce modèle, le parallèle entre cartes n’est pas rentable : ${p} tokens/s, contre ${c} à la chaîne.`);
 
-    $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = !r.ok;
+    $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = $('textCard').hidden = !r.ok;
     if (!r.ok) {
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale, contexte court (${num(SHORT_CTX)} tokens)</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale avant la chute de vitesse</p></div></div>
-        <p style="margin:12px 0 0">${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
+        <p style="margin:12px 0 0">Méthode la plus rapide : ${draftName(r)}. ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
         <div class="facts"><div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div>
         <div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
         <div><b>${full.prefill.limit}</b><span>frein à la lecture du prompt</span></div></div>
@@ -217,6 +222,10 @@
         <div><b>${solo(b) ? "Un seul composant" : modeName(b)}</b><span>répartition retenue</span></div></div>
         ${unused ? `<p class="hint">${unused} puce${unused > 1 ? 's' : ''} graphique${unused > 1 ? 's' : ''} laissée${unused > 1 ? 's' : ''} de côté pour ne pas ralentir le calcul. ${unused > 1 ? 'Leur' : 'Sa'} VRAM libre peut garder la table engram.</p>` : ''}`;
 
+      const texts = [['Sans brouillon', { ...r, tps: r.plain, tokens: 1, draft: null }], ...Object.entries(TEXTS).map(([id, name]) => [name, id === S.text ? r : solve({ ...cfg, text: id }), id])];
+      $('texts').innerHTML = '<thead><tr><th>Type de texte</th><th>Méthode la plus rapide</th><th class="n">Tokens par passe</th><th class="n">Tokens/s</th></tr></thead><tbody>'
+        + texts.map(([name, x, id]) => `<tr class="${id === S.text ? 'on' : ''}"><td>${name}</td><td>${id ? draftName(x) : 'un token à la fois'}</td><td class="n">${fmt(x.tokens, 2)}</td><td class="n">${speed(x.tps)}</td></tr>`).join('') + '</tbody>';
+
       const cats = CATS.filter(([, , ids]) => full.items.some(i => ids.includes(i.id)));
       $('legend').innerHTML = cats.map(([k, t]) => `<span><i class="sw" style="background:var(--c-${k})"></i>${t}</span>`).join('');
       $('place').innerHTML = full.best.alloc.map(a => {
@@ -224,7 +233,7 @@
         const segs = cats.map(([k, t, ids]) => [k, t, a.parts.filter(p => ids.includes(p.id)).reduce((s, p) => s + p.size, 0)]).filter(s => s[2] > 1e-4);
         const name = (a.dev.n > 1 ? a.dev.n + ' × ' : '') + a.dev.label;
         const desc = segs.map(([, t, v]) => `${t} ${fmt(v, 2)} Go`).join(', ') || 'vide';
-        return `<div class="dev"><div class="dev-h"><b>${name}</b><span>${fmt(a.stored)} Go${isFinite(a.dev.cap) ? ` sur ${fmt(cap)}` : ''}, ${fmt(a.read, 2)} Go lus par ${S.mtpOn ? 'passe' : 'token'} en ${fmt(a.time * 1000, 2)} ms</span></div>
+        return `<div class="dev"><div class="dev-h"><b>${name}</b><span>${fmt(a.stored)} Go${isFinite(a.dev.cap) ? ` sur ${fmt(cap)}` : ''}, ${fmt(a.read, 2)} Go lus par ${r.draft ? 'passe' : 'token'} en ${fmt(a.time * 1000, 2)} ms</span></div>
           <div class="bar" role="img" aria-label="${name} : ${desc}">${segs.map(([k, t, v]) => `<i data-tip="${t} : ${fmt(v, 2)} Go" style="width:${v / cap * 100}%;background:var(--c-${k})"></i>`).join('')}</div><p class="hint">${desc}</p></div>`;
       }).join('');
 
@@ -233,10 +242,10 @@
       const cardRows = rows.filter(x => x.kind === 'gpu');
       if (b.mode === 'gpuparallel') cardRows.forEach((x, i) => { x.time = i ? 0 : b.phases[0] + b.phases[1]; });
       const ms = v => `<td class="n">${fmt(v * 1000, 2)} ms</td>`, sum = f => rows.reduce((s, x) => s + f(x), 0);
-      $('split').innerHTML = `<thead><tr><th>Composant</th><th class="n">Poids rangés</th><th class="n">Lus par ${S.mtpOn ? 'passe' : 'token'}</th><th class="n">Temps</th></tr></thead><tbody>`
+      $('split').innerHTML = `<thead><tr><th>Composant</th><th class="n">Poids rangés</th><th class="n">Lus par ${r.draft ? 'passe' : 'token'}</th><th class="n">Temps</th></tr></thead><tbody>`
         + rows.map((x, i) => `<tr><td>${x.name}</td><td class="n">${fmt(x.stored)} Go</td><td class="n">${fmt(x.read, 3)} Go</td>${b.mode === 'gpuparallel' && x.kind === 'gpu' && i ? '<td class="n">en même temps</td>' : ms(x.time)}</tr>`).join('')
         + `<tr><td>Échanges et latences</td><td></td><td></td>${ms(Math.max(0, b.time - sum(x => x.time)))}</tr>`
-        + `<tr class="on"><td>Total : ${speed(r.tps)} tokens/s</td><td class="n">${fmt(sum(x => x.stored))} Go</td><td class="n">${fmt(sum(x => x.read), 3)} Go</td>${ms(b.time)}</tr></tbody>`;
+        + `<tr class="on"><td>Total : ${r.draft ? fmt(r.tokens, 2) + ' tokens par passe, soit ' : ''}${speed(r.tps)} tokens/s</td><td class="n">${fmt(sum(x => x.stored))} Go</td><td class="n">${fmt(sum(x => x.read), 3)} Go</td>${ms(b.time)}</tr></tbody>`;
       const out = rows.filter(x => x.kind !== 'gpu').reduce((s, x) => s + x.stored, 0);
       $('splitInfo').textContent = !b.k ? '' : out < 1e-3 ? 'Tout est en VRAM : en ajouter n’accélère plus. Il faut une VRAM plus rapide, ou des cartes en parallèle.'
         : m.expertsSize ? 'Les poids laissés en RAM et sur SSD sont les moins demandés : ils occupent beaucoup de place, mais sont peu lus.' : '';
@@ -258,7 +267,7 @@
     if (!w.ok) return;
     const xs = new Set([SHORT_CTX, w.ctx, Math.min(max, w.ctx + 1024)]);
     for (let i = 1; i <= 64; i++) xs.add(max / 64 * i);
-    const pts = [...xs].sort((a, b) => a - b).map(ctx => ({ ctx, r: solve({ ...cfg, ctx }) })).filter(p => p.r.ok).map(p => ({ ctx: p.ctx, tps: p.r.tps }));
+    const pts = [...xs].sort((a, b) => a - b).map(ctx => ({ ctx, r: solve({ ...w.fixed, ctx }) })).filter(p => p.r.ok).map(p => ({ ctx: p.ctx, tps: p.r.tps }));
     const W = Math.max(280, $('curve').clientWidth), H = 270, L = 48, R = 16, T = 28, B = 42, top = pts[0].tps * 1.08;
     const X = c => L + c / max * (W - L - R), Y = v => H - B - v / top * (H - T - B);
     const raw = top / 4, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(k => k * mag).find(k => k >= raw);

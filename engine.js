@@ -15,7 +15,10 @@
    * Les experts utilisés récemment resservent souvent : le moteur les garde en VRAM et remplace les autres au fil du texte.
    * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
    * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token.
-   * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes). */
+   * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes).
+   * block : modèle de brouillon DFlash 2 (Go en Q4_K_M, poids), qui propose tout un bloc de tokens en une passe.
+   * accept : par type de texte et par méthode, [tokens gardés par passe, tokens proposés] : mesures publiées avec les brouillons. */
+  const JSON_ACCEPT = [13.56, 14];  // sortie structurée : 87 % de 14,4 tokens gardés (Basalt, PR 4207), repris pour tous les modèles
   const FAMILIES = [
     {
       id: 'qwen3.8-flash-next', name: 'Qwen3.8-Flash-Next', layers: 48, attnLayers: 12, maxCtx: 262144,
@@ -24,6 +27,8 @@
       kvPerToken: 12288, kvReadTokens: 2048,  // l'attention QSA ne lit que 2048 tokens au plus
       indexPerToken: 384,                     // clés d'indexeur, 1 pour 4 tokens
       state: 0.0585, syncBytes: 5120, hopBytes: 20480, mtpInFile: false,
+      block: [0.362, 0.603e9],                // incoai/Qwen3.8-Flash-Next-DFlash2
+      accept: { chat: { mtp: [2.50, 3], block: [2.83, 3] }, code: { mtp: [2.585, 3], block: [3.00, 3] } },
       flops: { dense: 7.329e9, output: 1.271e9, experts: 4.719e9, state: 0.226e9, mtp: 0.219e9,
         attnPerKv: 12 * 24 * 256 * 4, indexPerToken: 12 * 4 * 128 * 2 / 4 },
       quants: [
@@ -39,6 +44,8 @@
       hot: [[0.12, 0.66], [0.233, 0.84], [0.719, 0.993], [1, 1]],
       kvPerToken: 10240, kvReadTokens: 2048, indexPerToken: 320,
       state: 0.0315, syncBytes: 4096, hopBytes: 16384, mtpInFile: true,
+      block: [0.240, 0.395e9],                // RadixArk/Qwen4-35B-A3B-Dflash2 ; MTP : dymoo/Qwen4-35B-A3B-DFlash2
+      accept: { chat: { mtp: [2.36, 3], block: [3.008, 7] }, code: { mtp: [2.85, 3], block: [4.86, 7] } },
       flops: { dense: 3.616e9, output: 1.017e9, experts: 2.013e9, state: 0.126e9, mtp: 0.157e9,
         attnPerKv: 10 * 16 * 256 * 4, indexPerToken: 10 * 4 * 128 * 2 / 4 },
       quants: [
@@ -58,6 +65,8 @@
       experts: 1, expertsUsed: 0, ngramRows: 0,
       kvPerToken: 32768, kvReadTokens: Infinity, indexPerToken: 0,
       state: 0.0755, syncBytes: 10240, hopBytes: 10240, mtpInFile: true,
+      block: [1.143, 1.924e9],                // z-lab/Qwen3.8-27B-DFlash2
+      accept: { chat: { mtp: [3.74, 7], block: [4.10, 7] }, code: { mtp: [3.95, 7], block: [4.59, 7] } },
       flops: { dense: 48.706e9, output: 2.543e9, experts: 0, state: 0.302e9, mtp: 0.849e9,
         attnPerKv: 16 * 24 * 256 * 4, indexPerToken: 0 },
       quants: [
@@ -76,10 +85,12 @@
       // NemoChonk Nano 95B-A7B : 32 couches linéaires (GDP) et 8 d'attention ; 28 sont suivies d'experts, 4 d'un bloc dense.
       id: 'mistral-5-nano', name: 'Mistral 5 Nano', layers: 40, ffnLayers: 32, moeLayers: 28, attnLayers: 8, maxCtx: 1048576, vocab: 262144,
       experts: 512, expertsUsed: 10, ngramRows: 0,
-      hot: [[0.146, 0.767], [1, 1]],          // la droite donne 89 % pour 60 % des experts, comme la mesure de Gufo
+      hot: [[0.146, 0.767], [0.318, 0.929], [1, 1]], // carteakey, puis Basalt (PR 4112, 163 experts sur 512 en VRAM)
       kvPerToken: 4096, kvReadTokens: 2048,   // l'attention DSA ne lit que 2048 tokens au plus
       indexPerToken: 1024,                    // clés d'indexeur : 8 couches x 128 octets, pour chaque token
       state: 0.0158, syncBytes: 6144, hopBytes: 18432, mtpInFile: false, // 3 flux résiduels passent d'une carte à l'autre
+      block: [0.553, 0.922e9],                // TensorFold/NemoChonk-Nano-95B-A7B-DFlash2, taille en 4 bits estimée ; MTP : Basalt-RTX40, ticket 74
+      accept: { chat: { mtp: [2.65, 3], block: [2.57, 15] }, code: { mtp: [3.34, 3], block: [2.98, 15] } },
       flops: { dense: 6.775e9, output: 1.611e9, experts: 3.523e9, state: 0.094e9, mtp: 0.284e9,
         attnPerKv: 8 * 16 * 256 * 4, indexPerToken: 8 * 4 * 128 * 2 },
       quants: [
@@ -179,7 +190,18 @@
     return { x, value };
   }
 
-  /* Ce que le modèle stocke et lit à chaque passe. read(kind) dépend du support pour la table n-gram. */
+  /* Tokens gardés par passe si chaque token proposé a la probabilité q d'être bon : le premier faux arrête la série. */
+  const kept = (q, n) => { let t = 1; for (let i = 1, x = 1; i <= n; i++) { x *= q; t += x; } return t; };
+  /* Probabilité q déduite d'une mesure [tokens gardés, tokens proposés]. */
+  function chance([length, n]) {
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 50; i++) { const q = (lo + hi) / 2; if (kept(q, n) < length) lo = q; else hi = q; }
+    return (lo + hi) / 2;
+  }
+
+  /* Ce que le modèle stocke et lit à chaque passe. Le brouillon (mtp) propose n tokens, que le modèle vérifie en une passe :
+   * un par un avec la tête MTP, ou tout le bloc d'un coup avec DFlash 2 (mtp.block). Il choisit les mots avec une copie
+   * en 2 bits de la tête de sortie, comme Basalt : le modèle vérifie tout, donc le texte ne change pas. */
   function workload(model, ctx, mtp) {
     const n = mtp && mtp.on ? mtp.n : 0;           // tokens proposés par passe
     const batch = n + 1;                            // tokens vérifiés par passe
@@ -192,7 +214,7 @@
     const kvSize = ctx * model.kvPerToken / 1e9;
     const items = [
       { id: 'dense', label: 'Couches denses (attention, routeurs…)', size: model.dense, read: model.dense },
-      { id: 'output', label: 'Tête de sortie', size: model.output, read: model.output * (1 + n) }, // 1 vérification groupée + 1 par brouillon
+      { id: 'output', label: 'Tête de sortie', size: model.output, read: model.output },
       { id: 'experts', label: 'Experts (MoE)', size: model.expertsSize, read: tranches.reduce((s, t) => s + t.read, 0), tranches },
       { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * Math.min(ctx, model.kvReadTokens) * model.kvPerToken / 1e9) },
       { id: 'state', label: 'États récurrents + index', size: model.state + ctx * model.indexPerToken / 1e9, read: 2 * model.state * batch + ctx * model.indexPerToken / 1e9 },
@@ -201,20 +223,20 @@
         read: batch * model.ngramRows * model.ngramRowBytes / 1e9, readSsd: batch * model.ngramRows * 4096 / 1e9 },
     ];
     if (n) {
-      items.push({ id: 'mtp', label: 'Tête MTP (brouillon)', size: model.mtpDense + model.mtpExperts, read: n * (model.mtpDense + model.mtpExperts * p) });
+const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.block;
+      items.push(mtp.block
+        ? { id: 'mtp', label: 'Brouillon en bloc (DFlash 2)', size: size + head, read: size + head, flops: 2 * params * (n + batch) + n * model.flops.output }
+        : { id: 'mtp', label: 'Brouillon (tête MTP)', size: model.mtpDense + model.mtpExperts + head, read: n * (model.mtpDense + model.mtpExperts * p + head), flops: n * (model.flops.mtp + model.flops.output) });
     }
     const f = model.flops, perToken = {
       dense: f.dense, experts: f.experts, table: 0, embd: 0,
       ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens), state: f.state + f.indexPerToken * ctx,
     };
     for (const it of items) {
-      if (it.id === 'output') it.flops = f.output * (batch + n);
-      else if (it.id === 'mtp') it.flops = n * f.mtp;
-      else it.flops = perToken[it.id] * batch;
+      if (it.id === 'output') it.flops = f.output * batch;
+      else if (it.id !== 'mtp') it.flops = perToken[it.id] * batch;
     }
-    let tokens = 1;
-    for (let i = 1, q = 1; i <= n; i++) { q *= mtp.accept; tokens += q; }
-    return { items: items.filter(i => i.size > 0), tokens };
+    return { items: items.filter(i => i.size > 0), tokens: n ? kept(mtp.accept, n) : 1 };
   }
 
   const CORE = ['dense', 'output', 'state'];  // sert à toutes les couches
@@ -226,6 +248,7 @@
   /* config = { model, ctx, gpus:[{gpu,count}], ram:{gib,mts,channels}, ssd:{bw,count},
    *            sys:{pcieGen,pcieLanes,bridge,latPcie,latCards (échange entre cartes sans pont),latBridge,latSsd (µs),vramReserve,ramReserve (Gio)}, mtp } */
   function solve(config) {
+    if (config.text) return fastest(config);
     const { model, ctx, sys } = config;
     const { items, tokens } = workload(model, ctx, config.mtp);
     const ramBw = config.ram.mts * 8 * config.ram.channels / 1000;
@@ -456,7 +479,8 @@
         : { bw: pcie, lat: sys.latCards * us, name: 'PCIe' };
       const hostWeights = part('ram') + part('ssd') - ['table', 'embd'].reduce((s, id) => s + part('ram', id) + part('ssd', id), 0);
       const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1;
-      const drafts = batch - 1; // la tête MTP est une couche de plus, exécutée une fois par token proposé
+      // La tête MTP est une couche de plus, exécutée une fois par token proposé ; le bloc passe une fois dans ses 5 couches.
+      const drafts = batch > 1 && config.mtp.block ? 5 : batch - 1;
       const syncs = model.layers + model.ffnLayers + 2 * drafts;
       // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
       const missed = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
@@ -484,22 +508,43 @@
     }
   }
 
+  /* Le plus rapide pour un type de texte (config.text) : sans brouillon, tête MTP ou bloc, avec le meilleur nombre de tokens.
+   * Trop peu de tokens proposés : peu de gain. Trop : on lit des experts pour des tokens rejetés. On sonde, puis on affine. */
+  const TEXTS = { chat: 'Conversation', code: 'Code', json: 'Texte structuré (JSON)' };
+  function fastest({ text, ...config }) {
+    let best = solve({ ...config, mtp: { on: false } });
+    if (!best.ok) return best;
+    const plain = best.tps;
+    for (const [block, max, probes] of [[false, 7, [1, 3, 6]], [true, 15, [2, 5, 9, 15]]]) {
+      const accept = chance(text === 'json' ? JSON_ACCEPT : config.model.accept[text][block ? 'block' : 'mtp']), seen = {};
+      const at = n => seen[n] ??= { ...solve({ ...config, mtp: { on: true, block, n, accept } }), draft: { block, n, accept } };
+      const speed = n => (at(n).ok ? at(n).tps : 0);
+      let n = probes.reduce((a, b) => (speed(b) > speed(a) ? b : a));
+      for (const step of [2, 1]) for (const d of [-step, step]) while (n + d >= 1 && n + d <= max && speed(n + d) > speed(n)) n += d;
+      if (speed(n) > best.tps) best = at(n);
+    }
+    return { ...best, plain };
+  }
+
   /* Fenêtre utile : plus grand contexte (au pas de 1024) qui garde au moins DROP de la vitesse d'un contexte court.
    * La vitesse ne remonte jamais quand le contexte grandit : une dichotomie suffit. */
   const SHORT_CTX = 4096, CTX_STEP = 1024, DROP = 0.5;
   function contextWindow(cfg) {
-    const at = ctx => solve({ ...cfg, ctx }), base = at(SHORT_CTX);
+    const base = solve({ ...cfg, ctx: SHORT_CTX });
     if (!base.ok) return { ok: false, base };
+    // Le brouillon choisi en contexte court est gardé pour toute la conversation.
+    const fixed = cfg.text ? { ...cfg, text: null, mtp: { on: !!base.draft, ...base.draft } } : cfg;
+    const at = ctx => ({ ...solve({ ...fixed, ctx }), draft: base.draft });
     const good = r => r.ok && r.tps >= base.tps * DROP;
     const max = cfg.model.maxCtx, full = at(max);
-    if (good(full)) return { ok: true, base, ctx: max, at: full, reason: 'max' };
+    if (good(full)) return { ok: true, base, ctx: max, at: full, fixed, reason: 'max' };
     let lo = SHORT_CTX / CTX_STEP, hi = max / CTX_STEP, best = base, next = full;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1, r = at(mid * CTX_STEP);
       if (good(r)) { lo = mid; best = r; } else { hi = mid; next = r; }
     }
-    return { ok: true, base, ctx: lo * CTX_STEP, at: best, reason: next.ok ? 'drop' : 'memory' };
+    return { ok: true, base, ctx: lo * CTX_STEP, at: best, fixed, reason: next.ok ? 'drop' : 'memory' };
   }
 
-  root.LLM = { MODELS, DEFAULT_MODEL, SHORT_CTX, DROP, contextWindow, solve, workload, simplex, linkBw, GIB, PCIE_LANE };
+  root.LLM = { TEXTS, chance, MODELS, DEFAULT_MODEL, SHORT_CTX, DROP, contextWindow, solve, workload, simplex, linkBw, GIB, PCIE_LANE };
 })(globalThis);
