@@ -226,11 +226,12 @@ a{color:var(--accent)}
     <div><details id="mktSmall"><summary>Moins de 16 Go de VRAM<span>graphiques</span></summary><div id="mktLow" class="col"></div></details></div>
     <div><details id="mktList"><summary>Tous les prix des cartes<span id="mktSum"></span></summary><div class="scroll tall"><table id="mktTable"></table></div></details></div>
     <div><details id="ramList"><summary>Prix de la RAM DDR4 et DDR5<span id="ramPrices"></span></summary><div class="scroll"><table id="ramTable"></table></div></details></div>
-    <div><details id="boardList"><summary>Cartes mères et processeurs<span id="boardPrices"></span></summary><div class="scroll"><table id="boardTable"></table></div></details></div>
+    <div><details id="boardList"><summary>Cartes mères, processeurs, ponts<span id="boardPrices"></span></summary><div class="scroll"><table id="boardTable"></table></div></details></div>
     <div><details id="srcList"><summary>D’où viennent les prix</summary><ul>
       <li><b>Leboncoin.</b> Prix demandés pour des cartes seules qui fonctionnent. On garde la valeur du milieu. Ils ont été relevés par un moteur de recherche, qui ne donne pas toujours la date des annonces.</li>
       <li><b>eBay.</b> Prix du milieu des ventes conclues, publiés par <a href="https://www.pcprice.watch/gpu-prices">pcprice.watch</a>, <a href="https://gpusold.com/">GPU Sold</a> et <a href="https://easyflip.ai/blog/top-10-graphics-cards-ebay-sold-prices">EasyFlip</a>. Pour les cartes rares, ce sont des prix demandés, moins sûrs : annonces eBay, <a href="https://gpudojo.com/">GPUDojo</a> ou <a href="https://bestvaluegpu.com/">BestValueGPU</a>.</li>
-      <li><b>Cartes mères et processeurs.</b> Valeur du milieu de quelques annonces, sans ventes vérifiées : ce sont les prix les moins sûrs. La RAM serveur vient des ventes eBay relevées par DimmDeals, au Go.</li>
+      <li><b>Cartes mères, processeurs et ponts.</b> Valeur du milieu de quelques annonces, sans ventes vérifiées : ce sont les prix les moins sûrs. La RAM serveur vient des ventes eBay relevées par DimmDeals, au Go.</li>
+      <li><b>Ponts.</b> Vérifiez l’écart entre vos ports : un pont existe en 2, 3 ou 4 emplacements, et le prix change beaucoup. Compatibilités : <a href="https://www.pugetsystems.com/labs/articles/nvidia-nvlink-bridge-compatibility-chart-1330/">tableau de Puget Systems</a>. La Quadro GV100 demande <a href="https://www.nvidia.com/en-us/products/workstations/nvlink-bridges/">deux ponts</a> par paire. Aucun prix trouvé pour la Radeon Pro VII et la Quadro GP100 : à plusieurs, elles sont calculées sans pont.</li>
       <li><b>Prix affiché.</b> La moyenne des deux sites, ou le seul des deux disponible.</li>
       <li><b>Dollars.</b> Beaucoup de prix eBay viennent des États-Unis : ils sont convertis à 1,0695 dollar pour un euro (<a href="https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-de-change-parites-quotidiennes-2026-12-24">Banque de France, 24 décembre 2026</a>), sans TVA ni douane.</li>
       <li><b>Cartes sans prix.</b> Elles sont citées sous les graphiques, sans estimation.</li>
@@ -239,5 +240,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=1"></script><script src="prices.js?v=2"></script><script src="engine.js?v=9"></script><script src="app.js?v=11"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=1"></script><script src="prices.js?v=3"></script><script src="engine.js?v=10"></script><script src="app.js?v=12"></script>
 </body></html>

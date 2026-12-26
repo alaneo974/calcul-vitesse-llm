@@ -248,6 +248,8 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
 
   /* config = { model, ctx, gpus:[{gpu,count}], ram:{gib,mts,channels}, ssd:{bw,count},
    *            sys:{pcieGen,pcieLanes,slots (facultatif : un port [génération, lignes] par carte, du plus rapide au plus lent),bridge,latPcie,latCards (échange entre cartes sans pont),latBridge,latSsd (µs),vramReserve,ramReserve (Gio)}, mtp } */
+  // sys.bridge : vrai (toutes les paires ont un pont), faux, ou { id de carte: nombre de ponts }.
+  const bridges = (gpu, sys) => (!(gpu.bridge > 0) || !sys.bridge ? 0 : sys.bridge === true ? Infinity : sys.bridge[gpu.id] || 0);
   function solve(config) {
     if (config.text) return fastest(config);
     const { model, ctx, sys } = config;
@@ -283,7 +285,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       });
       // Un pont relie deux cartes identiques : elles forment une unité qui se partage chaque couche (unit = 2).
       const paired = groups.flatMap(g => {
-        const n = sys.bridge && g.gpu.bridge > 0 ? g.n - g.n % 2 : 0;
+        const n = Math.min(g.n - g.n % 2, 2 * bridges(g.gpu, sys));
         return [...(n ? [{ ...g, n, unit: 2 }] : []), ...(g.n > n ? [{ ...g, n: g.n - n, at: g.at + n }] : [])];
       });
       const hasPairs = paired.some(g => g.unit === 2);
@@ -504,7 +506,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       const part = (kind, id) => r.alloc.filter(a => a.dev.kind === kind).reduce((s, a) => s + (id ? a.parts.find(p => p.id === id)?.size || 0 : a.stored), 0);
       const pcie = k ? slowest(0, used.length) : Infinity;
       const samePair = k === 2 && used[0] === used[1] && used[0].bridge > 0;
-      const bridged = samePair && sys.bridge;
+      const bridged = samePair && bridges(used[0], sys) > 0;
       const link = bridged ? { bw: used[0].bridge, lat: sys.latBridge * us, name: used[0].bridgeName }
         : { bw: pcie, lat: sys.latCards * us, name: 'PCIe' };
       const hostWeights = part('ram') + part('ssd') - ['table', 'embd'].reduce((s, id) => s + part('ram', id) + part('ssd', id), 0);

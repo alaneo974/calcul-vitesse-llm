@@ -109,6 +109,12 @@ test('cartes mères : ports, second processeur, RAM et prix', () => {
   assert.equal(up('WRX90E'), null); // aucun prix de processeur relevé : pas proposée
   const x = { ...s, mts: 2400, ch: 4, ram: 64 }, second = up('X10DRG', 2, x, 'X10DRG'); near(second.price, 2 * xeon + 64 * P.rdimm.DDR4.price); assert.equal(second.set.ram, 128);
   assert(moreRam(s, B('B550-I'), 32, P).text.startsWith('Remplacer')); assert(moreRam(s, B('B550 Tomahawk'), 32, P).text.startsWith('Ajouter')); assert.equal(moreRam(s, B('B550-I'), 64, P), null); });
+test('ponts : prix par paire, et nombre de ponts réellement installés', () => {
+  const P = globalThis.PRICES; for (const b of P.bridges) for (const n of b.cards) assert(gpu(n).bridge > 0, n);
+  near(P.bridgeOf('Quadro GV100').pair, 2 * 249.995 / 1.0695); assert.equal(P.bridgeOf('Radeon Pro VII'), undefined);
+  const f = (n, bridge) => { const c = cfg([['RTX 3090', n]]); return solve({ ...c, sys: { ...c.sys, bridge } }).tps; }, id = gpu('RTX 3090').id;
+  for (const n of [2, 4]) { near(f(n, { [id]: n / 2 }), f(n, true)); near(f(n, {}), f(n, false)); assert(f(n, true) >= f(n, false)); }
+  assert(f(4, { [id]: 1 }) <= f(4, true) * (1 + 1e-9) && f(4, { [id]: 1 }) >= f(4, {}) * (1 - 1e-9)); });
 test('ports : des ports identiques donnent le calcul habituel, un port lent ne freine que sa carte', () => {
   for (const g of [[['RTX 5090', 2]], [['RTX 3090', 2], ['RTX 5090', 1]]]) { const n = g.reduce((s, x) => s + x[1], 0), a = cfg(g), f = slots => solve({ ...a, sys: { ...a.sys, slots } });
     const all = [a.sys.pcieGen, a.sys.pcieLanes]; near(f(Array(n).fill(all)).tps, solve(a).tps);

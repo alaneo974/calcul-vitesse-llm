@@ -258,6 +258,8 @@
       $('bridgeInfo').textContent = !on.ok ? '' : gain < 0.0005
         ? `Aucun gain du pont ${g0.bridgeName} dans cette configuration.`
         : `${g0.bridgeName} : ${speed(on.tps)} tokens/s avec le pont, ${speed(off.tps)} sans (+${fmt(gain * 100)} %).`;
+      const p = PRICES.bridgeOf(g0.name);
+      $('bridgeInfo').textContent += p ? ` Prix d’occasion : environ ${euro(p.pair)} par paire de cartes.` : ' Aucun prix d’occasion trouvé pour ce pont.';
     } else $('bridgeInfo').textContent = chips.length < 2 ? ''
       : (chips.some(g => g.bridge) ? 'Un pont ne relie que deux cartes identiques.' : 'Ces cartes n’ont pas de pont.')
         + ' Les échanges passent par le PCIe.';
@@ -456,6 +458,17 @@
     const none = { price: 0, sure: true, parts: [], set: {} };
     return n => (n <= limit() ? none : moves.find(m => ports(m.b, m.c) >= n)?.up);
   }
+  /* Façons de relier les cartes : avec les ponts déjà possédés, puis, si leur prix est connu, en achetant ceux qui manquent. */
+  function bridgeWays(gpus, own = []) {
+    const pairs = gpus.filter(c => c.gpu.bridge > 0 && c.count > 1).map(({ gpu, count }) => {
+      const all = count >> 1, mine = own.find(c => c.gpu === gpu), have = S.bridge && mine ? Math.min(all, mine.count >> 1) : 0;
+      return { gpu, all, have, miss: all - have, p: PRICES.bridgeOf(gpu.name) };
+    }), miss = pairs.filter(x => x.miss), map = k => Object.fromEntries(pairs.map(x => [x.gpu.id, x[k]]));
+    const ways = [{ bridge: map('have'), price: 0, sure: true, text: '', link: pairs.some(x => x.have) }];
+    if (miss.length && miss.every(x => x.p)) ways.push({ bridge: map('all'), link: true, price: miss.reduce((s, x) => s + x.p.pair * x.miss, 0), sure: miss.every(x => x.p.sold || x.p.lbc),
+      text: miss.map(({ p, miss: n }) => (n * p.need > 1 ? `${n * p.need} × ` : '') + p.name.replace('Pont', 'pont')).join(', ') });
+    return ways;
+  }
   const solved = new Map(); // vitesses déjà calculées : changer de budget, de filtre ou de largeur est immédiat
   function tpsOf(cfg) {
     const key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v));
@@ -469,7 +482,7 @@
   const BRAND = { NVIDIA: 'var(--s3)', AMD: 'var(--s2)' }, SHAPE = { gamer: 'circle', pro: 'square' };
   const KEYS = [['Marque', [['NVIDIA', 'NVIDIA', icon(BRAND.NVIDIA, 'circle')], ['AMD', 'AMD', icon(BRAND.AMD, 'circle')]]],
     ['Gamme', [['gamer', 'Gamer (rond)', icon('var(--ink2)', 'circle')], ['pro', 'Pro (carré)', icon('var(--ink2)', 'square')]]],
-    ['Pont entre deux cartes', [['link', 'Avec pont (anneau)', icon('var(--ink2)', 'circle', true)], ['nolink', 'Sans pont', icon('var(--ink2)', 'circle')]]],
+    ['Pont entre deux cartes', [['link', 'Avec pont, ou possible (anneau)', icon('var(--ink2)', 'circle', true)], ['nolink', 'Sans pont', icon('var(--ink2)', 'circle')]]],
     ['Multi-GPU : nombre de cartes identiques', [1, 2, 3, 4].map(n => ['n' + n, n > 1 ? `${n} cartes` : '1 carte', icon('var(--ink2)', 'circle', false, n)])]];
   const shown = Object.fromEntries(KEYS.flatMap(([, l]) => l.map(([k]) => [k, !/^n[234]$/.test(k)])));
   $('mktKeys').innerHTML = KEYS.map(([t, l]) => `<fieldset><legend>${t}</legend>${l.map(([k, n, i]) => `<label class="check"><input type="checkbox" data-k="${k}" ${shown[k] ? 'checked' : ''}><span>${i}${n}</span></label>`).join('')}</fieldset>`).join('');
@@ -484,7 +497,8 @@
     const room = roomFor(), items = [];
     for (const n of [1, 2, 3, 4]) if (shown['n' + n]) for (const g of GPUS) {
       const p = priceOf(g), up = room(n); if (n > 1 && (!p || !up)) continue;
-      items.push({ g, n, up, price: p ? p.price * n + up.price : null, cfg: config([{ gpu: g, count: n }], { ...S, ...up.set }) });
+      const gpus = [{ gpu: g, count: n }];
+      for (const way of bridgeWays(gpus)) items.push({ g, n, up, way, link: n > 1 ? way.link : !!g.bridge, price: p ? p.price * n + up.price + way.price : null, cfg: config(gpus, { ...S, ...up.set, bridge: way.bridge }) });
     }
     let next = performance.now() + 700;
     chunks(market, items, x => ({ ...x, tps: tpsOf(x.cfg) }), (n, list) => {
@@ -495,9 +509,9 @@
   const priceText = p => [p.lbc && `Leboncoin ${euro(p.lbc)}`, p.ebay && `eBay ${euro(p.ebay)}${p.sold ? '' : ' (prix demandé)'}`].filter(Boolean).join(', ');
   function drawMarket() {
     if (!speeds || view !== 'price') return;
-    const list = speeds.filter(({ g }) => shown[g.vendor] && shown[g.segment] && shown[g.bridge ? 'link' : 'nolink']), size = x => vramOf(x.g) * x.n, title1 = x => (x.n > 1 ? x.n + ' × ' : '') + x.g.name;
+    const list = speeds.filter(({ g, link }) => shown[g.vendor] && shown[g.segment] && shown[link ? 'link' : 'nolink']), size = x => vramOf(x.g) * x.n, title1 = x => (x.n > 1 ? x.n + ' × ' : '') + x.g.name + (x.n > 1 && x.link ? ' + pont' : '');
     const n = list.filter(x => x.price !== null).length, many = list.some(x => x.n > 1);
-    $('mktState').textContent = list.length ? `${n} choix avec un prix. Prix relevés le ${PRICES.date}.${!many ? '' : boardOf(S) ? ' Si les ports manquent, le prix comprend une autre carte mère et ce qu’elle impose.' : ' Carte mère non choisie : les ports ne sont pas vérifiés.'}${many ? ' Le prix du pont n’est pas compté.' : ''}` : 'Aucune carte : cochez au moins une case par groupe.';
+    $('mktState').textContent = list.length ? `${n} choix avec un prix. Prix relevés le ${PRICES.date}.${!many ? '' : boardOf(S) ? ' Si les ports manquent, le prix comprend une autre carte mère et ce qu’elle impose.' : ' Carte mère non choisie : les ports ne sont pas vérifiés.'}${many ? ' Un pont est compté dans le prix quand il est utilisé.' : ''}` : 'Aucune carte : cochez au moins une case par groupe.';
     $('mkt').innerHTML = $('mktLow').innerHTML = '';
     const draw = [];
     for (const [lo, hi] of GROUPS) {
@@ -507,8 +521,8 @@
       const box = document.createElement(hi < 16 ? 'div' : 'section'); if (hi >= 16) box.className = 'card';
       box.innerHTML = `<h2>${title} de VRAM</h2><div class="plot"></div>${slow.length ? `<p class="hint">Le modèle ne tient pas avec : ${slow.join(', ')}.</p>` : ''}${none.length ? `<p class="hint">Sans prix d’occasion trouvé : ${none.join(', ')}.</p>` : ''}`;
       $(hi < 16 ? 'mktLow' : 'mkt').append(box);
-      const pts = priced.filter(x => x.tps).map(({ g, n, tps, up, price }) => ({ x: price, y: tps, count: n, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: !!g.bridge, name: title1({ g, n }),
-        tip: `${title1({ g, n })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n > 1 && S.bridge ? ` Calculé avec le pont ${g.bridgeName}.` : ` Pont ${g.bridgeName} possible.`}` }));
+      const pts = priced.filter(x => x.tps).map(({ g, n, tps, up, way, link, price }) => ({ x: price, y: tps, count: n, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: link, name: title1({ g, n, link }),
+        tip: `${title1({ g, n, link })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n === 1 ? ` Pont ${g.bridgeName} possible.` : link ? ` Avec ${way.text} (${euro(way.price)}).` : PRICES.bridgeOf(g.name) ? ' Sans pont.' : ' Sans pont : aucun prix trouvé pour lui.'}` }));
       const best = new Set(frontier(pts)); for (const p of pts) p.rank = (best.has(p) ? 0 : 1e6) - p.y / p.x;
       if (pts.length) draw.push(() => scatter(box.children[1], pts, { label: `Vitesse selon le prix, cartes de ${title}` }));
       else box.children[1].remove();
@@ -516,9 +530,9 @@
     draw.forEach(f => f());
     const rows = [...list].sort((a, b) => size(b) - size(a) || b.tps - a.tps), cell = v => `<td class="n">${v ? euro(v) : ''}</td>`;
     $('mktSum').textContent = `${n} choix sur ${list.length}`;
-    $('mktTable').innerHTML = '<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th><th class="n">Leboncoin, une carte</th><th class="n">eBay, une carte</th><th class="n">Prix total</th><th>Source eBay</th></tr></thead><tbody>' + rows.map(({ g, n, up, tps, price }) => {
+    $('mktTable').innerHTML = '<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th><th class="n">Leboncoin, une carte</th><th class="n">eBay, une carte</th><th class="n">Prix total</th><th>Source eBay</th></tr></thead><tbody>' + rows.map(({ g, n, up, link, tps, price }) => {
       const p = priceOf(g) || {};
-      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.set.board === S.board ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${g.bridgeName}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
+      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.set.board === S.board ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${n > 1 ? (link ? 'compris' : 'sans') : g.bridgeName}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
     }).join('') + '</tbody>';
   }
   $('mktSmall').addEventListener('toggle', drawMarket);
@@ -528,6 +542,7 @@
   $('boardTable').innerHTML = '<thead><tr><th>Pièce</th><th>Caractéristiques</th><th class="n">Leboncoin</th><th class="n">eBay (prix demandés)</th><th class="n">Prix retenu</th></tr></thead><tbody>'
     + BOARDS.map(b => partRow(b.name, PRICES.boards[b.name], `${b.socket}, ${b.ram}, ${num(b.max)} Go au plus, ${plural(ports(b, b.cpus), 'port')}${b.cpus > 1 ? ` avec 2 processeurs, ${ports(b, 1)} avec un seul` : ''}`)).join('')
     + BOARD.CPUS.map(c => partRow(c.name, PRICES.cpus[c.name], `Processeur ${c.socket}, ${c.cores} cœurs`)).join('')
+    + PRICES.bridges.map(b => partRow(b.name, b, `Pour ${b.cards.join(', ')}${b.need > 1 ? `. ${b.need} ponts par paire` : ''}`)).join('')
     + '</tbody>';
   $('boardPrices').textContent = `${BOARDS.length} cartes mères`;
   $('ramPrices').textContent = ['DDR4', 'DDR5'].map(t => `32 Go ${t} : ${euro(PRICES.ramPrice(t, 32).price)}`).join(', ');
@@ -542,7 +557,14 @@
     const resale = own.every(({ gpu }) => priceOf(gpu)) ? own.reduce((s, { gpu, count }) => s + priceOf(gpu).price * count, 0) : null;
     const put = (kind, name, cost, cfg, sure = true, text = '') => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure, more: text }); };
     const board = boardOf(S), moves = boardMoves(), room = roomFor(moves);
-    const cardsBuy = (kind, name, n, cost, gpus, ok) => { const up = room(n); if (up) put(kind, name + (!up.parts.length ? '' : up.set.board === S.board ? ' + processeurs' : ' + carte mère'), cost + up.price, config(gpus, { ...S, ...up.set }), ok && up.sure, up.parts.length ? `${name}, avec ${up.parts.join(', ')}` : ''); };
+    const cardsBuy = (kind, name, n, cost, gpus, ok) => {
+      const up = room(n); if (!up) return;
+      for (const way of bridgeWays(gpus, own)) {
+        const parts = [way.text, ...up.parts].filter(Boolean);
+        put(kind, name + (way.text ? ' + pont' : '') + (!up.parts.length ? '' : up.set.board === S.board ? ' + processeurs' : ' + carte mère'), cost + up.price + way.price,
+          config(gpus, { ...S, ...up.set, bridge: way.bridge }), ok && up.sure && way.sure, parts.length ? `${name}, avec ${parts.join(', ')}` : '');
+      }
+    };
     const sure = p => !!(p.sold || p.lbc); // au moins des ventes conclues ou des annonces françaises
     for (const g of GPUS) for (let n = 1; n <= +$('buyMax').value; n++) {
       const p = priceOf(g); if (!p) continue;
@@ -561,7 +583,7 @@
     $('buyNote').textContent = [`Prix relevés le ${PRICES.date}.`, own.length && resale === null ? 'Remplacement non proposé : le prix de revente d’une de vos cartes est inconnu.' : '',
       board ? 'Une carte mère n’est ajoutée au prix que si les ports manquent : la moins chère qui suffit, avec le ou les processeurs et la RAM qu’elle impose. Les anciennes pièces ne sont pas déduites. Une barrette par canal est supposée déjà en place.'
         : (type ? '' : 'RAM non proposée : pas de prix relevé pour ce type de mémoire. ') + 'Carte mère non choisie : les ports PCIe et les emplacements de RAM ne sont pas vérifiés.',
-      'Vérifiez la place dans le boîtier et l’alimentation. Le prix du pont, du SSD, du refroidissement et des câbles n’est pas compté.', S.bridge ? 'Les cartes identiques compatibles sont calculées avec leur pont.' : '', '« Prix peu sûr » : seulement quelques annonces eBay, sans vente vérifiée.'].filter(Boolean).join(' ');
+      'Vérifiez la place dans le boîtier et l’alimentation. Le prix du SSD, du refroidissement et des câbles n’est pas compté.', 'Deux cartes compatibles sont essayées sans pont, puis avec, pont compris dans le prix. Sans prix trouvé (Radeon Pro VII, Quadro GP100), le pont n’est pas proposé.', '« Prix peu sûr » : seulement quelques annonces eBay, sans vente vérifiée.'].filter(Boolean).join(' ');
     // Une carte et la RAM d'abord : ce sont les calculs les plus courts, et le graphique se remplit au fur et à mesure.
     items.sort((a, b) => a.cfg.gpus.reduce((s, c) => s + c.count, 0) - b.cfg.gpus.reduce((s, c) => s + c.count, 0));
     let next = performance.now() + 700;
