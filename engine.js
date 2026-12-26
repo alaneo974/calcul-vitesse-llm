@@ -218,7 +218,6 @@
   }
 
   const CORE = ['dense', 'output', 'state'];  // sert à toutes les couches
-  const HOT = [...CORE, 'ctx', 'mtp'];        // tout ce qui est lu hors experts et tables
   const linkBw = (gpu, sys) => {
     const gen = Math.min(gpu.gen, sys.pcieGen), lanes = Math.min(gpu.lanes, sys.pcieLanes);
     return PCIE_LANE[gen] * lanes;
@@ -265,13 +264,13 @@
       });
       const hasPairs = paired.some(g => g.unit === 2);
       const pair = k === 2 && hasPairs;
-      for (const { useRam, useSsd } of tiers) for (const [mode, pin] of modesFor(k, useRam || useSsd, hasPairs && !pair)) {
-        const devs = (mode.startsWith('pairs') ? paired : groups).map(g => ({ unit: 1, ...g, label: g.gpu.name, cap: Math.max(0, g.gpu.mem - sys.vramReserve) * GIB * g.n, bw: g.gpu.bw }));
+      for (const { useRam, useSsd } of tiers) for (const mode of modesFor(k, hasPairs && !pair)) {
+        const devs = (mode === 'pairs' ? paired : groups).map(g => ({ unit: 1, ...g, label: g.gpu.name, cap: Math.max(0, g.gpu.mem - sys.vramReserve) * GIB * g.n, bw: g.gpu.bw }));
         if (useRam) devs.push({ kind: 'ram', n: 1, label: 'RAM', cap: ramCap, bw: ramBw, unit: 1 });
         if (useSsd) devs.push({ kind: 'ssd', n: 1, label: 'SSD', cap: Infinity, bw: ssdBw, unit: 1 });
         if (!devs.length) continue;
         if (devs.reduce((s, d) => s + d.cap, 0) < total) continue;
-        const r = place(items, devs, mode, used, pin, useSsd, k < 2 || pair || mode === 'gpuparallel');
+        const r = place(items, devs, mode, used, useSsd, k < 2 || pair || mode === 'gpuparallel');
         if (r) results.push(finish(r, devs, mode, k, used));
       }
     }
@@ -281,23 +280,16 @@
     const byMode = {};
     for (const r of results) byMode[r.mode] ??= r;
     // Avec plusieurs cartes : meilleure répartition en parallèle et meilleure à la chaîne, pour montrer laquelle est rentable.
-    const shares = r => r.mode === 'parallel' || r.mode === 'gpuparallel';
+    const shares = r => r.mode === 'gpuparallel';
     const multi = { parallel: results.find(r => r.k > 1 && shares(r)), chain: results.find(r => r.k > 1 && !shares(r)) };
     return { ok: true, best, byMode, multi, prefill: prefill(best, chips.slice(0, best.k)), total, items, tokens, ramBw, ssdBw, tps: tokens / best.time };
 
-    /* Toutes les répartitions sont essayées, la plus rapide gagne. En parallèle, les cartes se partagent chaque couche mais
-     * paient deux échanges par couche (latCards sans pont) : rentable seulement si les couches sont assez longues à lire. */
-    function modesFor(k, hasHost, pairs) {
-      const modes = [['pipeline', false]];
-      if (pairs) modes.push(['pairs', false]);
-      if (k > 1 && hasHost) modes.push(['gpuparallel', false]);
-      const par = [...(k > 1 || hasHost ? ['parallel'] : []), ...(k > 1 && hasHost ? ['hostparallel'] : []), ...(pairs && hasHost ? ['pairshost'] : [])];
-      for (const m of par) {
-        modes.push([m, false]);
-        // Variantes : blocs gardés en VRAM pour que l'attention s'échange surtout entre cartes, sans attendre la RAM.
-        if (k > 0 && hasHost) modes.push([m, CORE], [m, HOT]);
-      }
-      return modes;
+    /* La carte, la RAM et le SSD travaillent l'un après l'autre : chaque couche attend la précédente, et les temps de lecture
+     * s'additionnent. Chaque Go qui passe de la RAM à la VRAM fait donc gagner du temps.
+     * Seules les cartes peuvent se partager une couche (gpuparallel), au prix de deux échanges par couche (latCards sans pont) :
+     * rentable seulement si les couches sont assez longues à lire. Toutes les façons sont essayées, la plus rapide gagne. */
+    function modesFor(k, pairs) {
+      return ['pipeline', ...(pairs ? ['pairs'] : []), ...(k > 1 ? ['gpuparallel'] : [])];
     }
 
     /* Lecture d'un prompt de ctx tokens : les poids sont lus une fois, le calcul est fait pour chaque token.
@@ -342,15 +334,14 @@
     }
 
     /* Place chaque bloc (fractionnable) pour minimiser le temps de lecture. */
-    function place(blocks, devs, mode, used, pin, useSsd, free) {
+    function place(blocks, devs, mode, used, useSsd, free) {
       const items = blocks.flatMap(b => b.id === 'experts' ? b.tranches.map(x => ({ ...b, ...x })) : [b]);
       const I = items.length, D = devs.length;
-      const hostPar = mode === 'hostparallel' || mode === 'pairshost'; // cartes à la chaîne, RAM et SSD en même temps
-      const parallel = devs.map(d => mode === 'parallel' || (d.kind === 'gpu' ? mode === 'gpuparallel' : hostPar));
+      const parallel = devs.map(d => d.kind === 'gpu' && mode === 'gpuparallel');
       const anyPar = parallel.some(Boolean);
       const N = I * D + (anyPar ? 2 : 0), tv = I * D;
       // Dépendance de données : dans chaque couche, les experts attendent l'attention.
-      // Les deux phases s'additionnent ; seul le travail d'une même phase se partage en parallèle.
+      // Les deux phases s'additionnent ; seul le travail d'une même phase se partage entre cartes.
       const phase = it => (it.id === 'experts' ? 1 : 0);
       const c = new Array(N).fill(0), rows = [];
       // Chaque opération dure le plus long des deux : lire les poids, ou calculer avec.
@@ -368,7 +359,7 @@
         if (d.kind === 'gpu') return Math.max(read / d.bw, i.flops / (d.gpu.calc * 1e12)) * 1000;
         let s = Math.max(read / d.bw, d.kind === 'ssd' ? viaRam(i) : 0, i.flops / cpu);
         // Processeur trop lent : le moteur peut envoyer les poids aux cartes par le PCIe, si elles sont libres.
-        if (used.length && mode !== 'parallel' && !hostPar) for (const g of teams) s = Math.min(s, Math.max(read / Math.min(d.bw, g.pcie), i.flops / g.calc));
+        if (used.length) for (const g of teams) s = Math.min(s, Math.max(read / Math.min(d.bw, g.pcie), i.flops / g.calc));
         return s * 1000;
       };
       items.forEach((it, i) => {
@@ -387,19 +378,11 @@
           for (const ph of [0, 1]) {
             const a = new Array(N).fill(0);
             items.forEach((it, i) => { if (phase(it) === ph) a[i * D + j] = t(it, d) / d.n; });
-            const ssd = d.kind === 'ram' ? devs.findIndex(x => x.kind === 'ssd') : -1;
-            if (ssd >= 0) items.forEach((it, i) => { if (phase(it) === ph && it.id !== 'table') a[i * D + ssd] = Math.max(viaRam(it), it.flops / cpu) * 1000; });
             a[tv + ph] = -1;
             rows.push({ a, b: 0 });
           }
-        } else if (!hostPar) items.forEach((it, i) => { c[i * D + j] = t(it, d) / d.unit; });
+        } else items.forEach((it, i) => { c[i * D + j] = t(it, d) / d.unit; });
       });
-      if (hostPar) for (const ph of [0, 1]) { // les temps des cartes s'additionnent
-        const a = new Array(N).fill(0);
-        devs.forEach((d, j) => { if (d.kind === 'gpu') items.forEach((it, i) => { if (phase(it) === ph) a[i * D + j] = t(it, d) / d.unit; }); });
-        a[tv + ph] = -1;
-        rows.push({ a, b: 0 });
-      }
       const limit = (id, off, b) => { // part du bloc `id` autorisée sur les composants `off`
         items.forEach((it, i) => {
           if (it.id !== id) return;
@@ -416,11 +399,6 @@
         // Le contexte passe avant les experts en VRAM : il n'en sort que s'il n'y tient plus, une fois les couches denses logées.
         const vram = devs.reduce((s, d) => s + (d.kind === 'gpu' ? d.cap : 0), 0), core = items.reduce((s, i) => s + (CORE.includes(i.id) ? i.size : 0), 0);
         limit('ctx', d => d.kind !== 'gpu', 1 - Math.min(1, Math.max(0, vram - core) / items.find(i => i.id === 'ctx').size));
-      }
-      if (pin) {
-        const a = new Array(N).fill(0);
-        items.forEach((it, i) => { if (pin.includes(it.id)) devs.forEach((d, j) => { if (d.kind !== 'gpu') a[i * D + j] = 1; }); });
-        rows.push({ a, b: 0 });
       }
       if (anyPar) c[tv] = c[tv + 1] = 1;
       // À temps égal, les experts les plus demandés vont en VRAM, puis en RAM. Coût fictif (ms), retiré du résultat.
@@ -440,29 +418,31 @@
         const time = parts.reduce((q, p) => q + p.time, 0) / (parallel[j] ? d.n : d.unit || 1);
         return { dev: d, parts, stored: parts.reduce((q, p) => q + p.size, 0), read, time };
       });
-      settle(alloc, blocks.find(b => b.id === 'table'), chips.slice(used.length));
-      return { alloc, memTime: (s.value - fake) / 1000, phases: anyPar ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
+      const saved = settle(alloc, blocks.find(b => b.id === 'table'), chips.slice(used.length));
+      return { alloc, memTime: (s.value - fake) / 1000 - saved, phases: anyPar ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
     }
 
     /* Table n-gram : elle prend la place restée libre, en VRAM puis en RAM, une fois le reste logé. Ses lectures
-     * (quelques Ko par token) ne justifient pas de prendre la place du contexte ou des experts. */
+     * (quelques Ko par token) ne justifient pas de prendre la place du contexte ou des experts.
+     * Renvoie le temps de lecture du SSD ainsi évité. */
     function settle(alloc, table, idle) {
       const ssd = alloc.find(a => a.dev.kind === 'ssd');
-      if (!table || !ssd) return;
+      if (!table || !ssd) return 0;
       const extra = [], add = dev => extra.push({ dev: { unit: 1, extra: true, ...dev }, stored: 0, read: 0, time: 0, parts: ssd.parts.map(p => ({ ...p, size: 0, time: 0, load: 0 })) });
       // Une carte laissée de côté pour le calcul garde sa VRAM disponible.
       for (const gpu of new Set(idle)) { const n = idle.filter(g => g === gpu).length; add({ kind: 'gpu', gpu, n, label: gpu.name, cap: Math.max(0, gpu.mem - sys.vramReserve) * GIB * n, bw: gpu.bw }); }
       alloc.splice(alloc.findLastIndex(a => a.dev.kind === 'gpu') + 1, 0, ...extra.splice(0));
       if (ramCap > 0 && ramBw > 0 && !alloc.some(a => a.dev.kind === 'ram')) { add({ kind: 'ram', n: 1, label: 'RAM', cap: ramCap, bw: ramBw }); alloc.splice(alloc.indexOf(ssd), 0, ...extra); }
-      const from = ssd.parts.find(p => p.id === 'table');
+      const from = ssd.parts.find(p => p.id === 'table'), before = from.time;
       for (const a of alloc) {
         const move = Math.min(from.size, a.dev.cap - a.stored);
         if (a === ssd || move <= 1e-6) continue;
         const to = a.parts.find(p => p.id === 'table'), x = move / table.size;
         to.size += move; to.load += x; a.stored += move; a.read += x * table.read;
-        from.size -= move; from.load -= x; ssd.stored -= move; ssd.read -= x * table.readSsd;
+        from.time -= before * x; ssd.time -= before * x; from.size -= move; from.load -= x; ssd.stored -= move; ssd.read -= x * table.readSsd;
       }
       for (let i = alloc.length - 1; i >= 0; i--) if (alloc[i].stored < 1e-6 && (alloc[i] === ssd || alloc[i].dev.extra)) alloc.splice(i, 1);
+      return before - from.time;
     }
 
     /* Ajoute ce que la physique impose en plus : échanges entre cartes, allers-retours CPU, latence SSD. */
@@ -481,29 +461,20 @@
       // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
       const missed = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
       const missLayers = missed > 1e-6 ? model.moeLayers * (1 - Math.pow(1 - Math.min(1, missed), model.expertsUsed * batch)) : 0;
-      const onHost = id => part('ram', id) + part('ssd', id) > 1e-6;
-      // Couches dont l'attention dépend de la RAM : toutes, ou seulement celles qui ont un cache KV.
-      const hostLayers = CORE.some(onHost) ? model.layers : Math.min(model.layers, (onHost('ctx') ? model.attnLayers : 0) + (onHost('mtp') ? batch - 1 : 0));
+      // Allers-retours carte-processeur : les couches où il manque un expert, et celles dont le cache KV est hors VRAM.
+      const ctxOut = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'ctx')?.load || 0), 0);
+      const trips = Math.max(1, missLayers + model.attnLayers * ctxOut);
       const cost = (l, bytes) => l.lat + bytes * batch / 1e9 / l.bw;
       const host = { bw: pcie, lat: sys.latPcie * us };
-      const chain = mode !== 'parallel' && mode !== 'gpuparallel';
+      const chain = mode !== 'gpuparallel';
       // Échange moyen par étape dans les paires pontées, selon la part du modèle qu'elles portent.
       const layerPart = a => a.parts.filter(p => p.id === 'dense' || p.id === 'experts').reduce((s, p) => s + p.size, 0);
       const pairSync = r.alloc.filter(a => a.dev.unit === 2).reduce((s, a) => s + layerPart(a) / (model.dense + model.expertsSize)
         * cost({ bw: a.dev.gpu.bridge, lat: sys.latBridge * us }, model.syncBytes), 0);
       const hops = chain ? devs.filter(d => d.kind === 'gpu').reduce((s, d) => s + d.n / d.unit, 0) - 1 : 0;
       let linkTime = Math.max(0, hops) * cost(bridged ? link : { bw: pcie, lat: sys.latPcie * us }, model.hopBytes);
-      if (mode === 'parallel' || mode === 'hostparallel' || mode === 'pairshost') {
-        // Deux échanges par couche : après l'attention, puis après les experts.
-        // Le processeur n'y participe que s'il a calculé une partie de l'étape.
-        const gpuSync = chain ? pairSync : k > 1 ? cost(link, 2 * model.syncBytes * (k - 1) / k) : 0;
-        const hostSync = k ? cost(host, 2 * model.syncBytes) : 0;
-        linkTime += hostLayers * Math.max(gpuSync, hostSync) + (model.layers - hostLayers + 2 * drafts) * gpuSync
-          + model.ffnLayers * gpuSync + (model.expertsSize ? missLayers : CORE.some(onHost) ? model.ffnLayers : 0) * Math.max(0, hostSync - gpuSync);
-      } else {
-        linkTime += syncs * (mode === 'gpuparallel' ? cost(link, 2 * model.syncBytes * (k - 1) / k) : pairSync);
-        if (k && hostWeights > 1e-6) linkTime += 2 * Math.max(1, missLayers) * cost(host, model.syncBytes);
-      }
+      linkTime += syncs * (chain ? pairSync : cost(link, 2 * model.syncBytes * (k - 1) / k));
+      if (k && hostWeights > 1e-6) linkTime += 2 * trips * cost(host, model.syncBytes);
       let ssdLat = 0;
       if (part('ssd') > 1e-6) {
         // Table n-gram : lue pendant les 2 premières couches, car elle ne sert qu'à la suivante.
