@@ -12,10 +12,10 @@ const test = (n, f) => { f(); console.log('ok  ' + n); };
 
 test('la somme des blocs = taille réelle du GGUF (93,661 Go)', () =>
   near(model.file, 93.661335, 1e-5));
-test('3 modèles, uniquement en 3 et 4 bits, tailles = fichiers publiés', () => {
+test('4 modèles, uniquement en 3 et 4 bits, tailles = fichiers publiés', () => {
   const pub = { 'qwen3.8-flash-next': [83.63, 89.46, 93.67, 111.33], 'qwen4-35b-a3b': [28.735, 29.809, 30.881, 32.037, 33.102, 34.176, 35.185, 36.239],
-    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659] };
-  assert.equal(new Set(MODELS.map(m => m.id)).size, 21);
+    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659], 'mistral-5-nano': [41.400, 49.906, 53.383] };
+  assert.equal(new Set(MODELS.map(m => m.id)).size, 24);
   for (const [f, sizes] of Object.entries(pub)) { const ms = MODELS.filter(m => m.family === f); assert.equal(ms.length, sizes.length);
     ms.forEach((m, i) => { assert([3, 4].includes(m.bits)); near(m.file, sizes[i], 1.2e-3); }); } });
 const pick = (f, q) => MODELS.find(m => m.family === f && m.quant === q);
@@ -28,14 +28,20 @@ test('Qwen4-35B-A3B : 8 experts sur 256 (à la main)', () => {
   const model = pick('qwen4-35b-a3b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { model })), s = r.items.reduce((a, i) => a + i.read, 0);
   near(s, 1.696273 + 0.417178 + 17.448305 * 8 / 256 + 2048 * 10240 / 1e9 + 2 * 0.0315 + 8192 * 320 / 1e9 + 16 * 72 / 1e9, 1e-6);
   near(r.tps, 1792 / s, 0.02); console.log('    ' + r.tps.toFixed(1) + ' tok/s'); assert(solve(cfg([['RTX 5090', 1]], { model, ctx: 1048576 })).ok); });
+test('Mistral 5 Nano : 10 experts sur 512, 72 échanges entre cartes par token (à la main)', () => {
+  const model = pick('mistral-5-nano', 'UD-Q4_K_XL'), r = solve(cfg([['RTX PRO 6000 Blackwell', 1]], { ...noRam, ...noSsd, model }));
+  const s = 3.736568 + 0.855638 + 47.915729 * 10 / 512 + 2048 * 4096 / 1e9 + 2 * 0.0158 + 8192 * 1024 / 1e9 + 0.855638 / 262144;
+  near(r.items.reduce((a, i) => a + i.read, 0), s, 1e-6); near(r.tps, 1792 / s, 0.02); console.log('    ' + r.tps.toFixed(1) + ' tok/s');
+  const f = latCards => solve(cfg([['RTX 4090', 3]], { ...noRam, ...noSsd, model, sys: { latCards } })).multi.parallel.time;
+  near(f(133) - f(33), (40 + 32) * 100e-6); });
 test('tous les modèles : résultats finis avec 0, 1 ou 2 cartes, MTP compris', () => {
   for (const model of MODELS) for (const g of [[], [['RTX 4060', 1]], [['Radeon Pro VII', 2]]]) for (const mtp of [{ on: false }, { on: true, n: 3, accept: 0.8 }]) {
     const r = solve(cfg(g, { model, mtp })); assert(r.ok && isFinite(r.tps) && r.tps > 0 && isFinite(r.prefill.tps) && r.prefill.tps > 0, model.id);
     for (const m of Object.values(r.byMode)) near(m.alloc.reduce((s, a) => s + a.stored, 0), r.total); } });
 test('fenêtre maximale : la bonne frontière, comparée à un balayage complet', () => {
   const { contextWindow, DROP } = LLM; const seen = {};
-  for (const f of ['qwen3.8-flash-next', 'qwen4-35b-a3b', 'qwen3.8-27b']) for (const [g, o] of [[[['RTX 3090', 1]], { ram: { gib: 32, mts: 5600, channels: 2 }, ...noSsd }], [[['RTX 3090', 1]], noRam], [[['RTX 4060', 1]], {}], [[['RTX 5090', 2]], {}], [[], {}], [[['RTX 4090', 1]], { ...noRam, ...noSsd }], [[['RTX 4080', 1]], { ...noRam, ...noSsd }]]) {
-    const model = pick(f, 'UD-IQ4_XS'), c = cfg(g, { ...o, model }), w = contextWindow(c);
+  for (const f of ['qwen3.8-flash-next', 'qwen4-35b-a3b', 'qwen3.8-27b', 'mistral-5-nano']) for (const [g, o] of [[[['RTX 3090', 1]], { ram: { gib: 32, mts: 5600, channels: 2 }, ...noSsd }], [[['RTX 3090', 1]], noRam], [[['RTX 4060', 1]], {}], [[['RTX 5090', 2]], {}], [[], {}], [[['RTX 4090', 1]], { ...noRam, ...noSsd }], [[['RTX 4080', 1]], { ...noRam, ...noSsd }]]) {
+    const model = pick(f, 'UD-IQ4_XS') ?? pick(f, 'UD-Q4_K_XL'), c = cfg(g, { ...o, model }), w = contextWindow(c);
     if (!w.ok) { assert(!solve({ ...c, ctx: 4096 }).ok); seen.none = 1; continue; }
     seen[w.reason] = 1; let last = 0, prev = Infinity; const step = model.maxCtx / 256;
     for (let x = 4096; x <= model.maxCtx; x += step) { const r = solve({ ...c, ctx: x }); const v = r.ok ? r.tps : 0; assert(v <= prev * (1 + 1e-9), `${f} ${x} ${v} > ${prev}`); prev = v; if (v >= w.base.tps * DROP) last = x; }
@@ -73,12 +79,13 @@ test('placement dynamique : SSD seulement si la RAM est pleine, avec les experts
   }
   console.log('    ' + used + ' cas avec des poids sur le SSD'); assert(used > 10); });
 test('mesures de la communauté : aucune ne dépasse le plafond (génération sans MTP, puis prompt)', () => {
-  const F = 'qwen3.8-flash-next', Q = 'qwen4-35b-a3b', D = 'qwen3.8-27b', ddr4 = { ram: { gib: 64, mts: 3000, channels: 2 }, sys: { pcieGen: 4, ramReserve: 4 } };
+  const F = 'qwen3.8-flash-next', Q = 'qwen4-35b-a3b', D = 'qwen3.8-27b', M = 'mistral-5-nano', ddr4 = { ram: { gib: 64, mts: 3000, channels: 2 }, sys: { pcieGen: 4, ramReserve: 4 } };
   const gen = [
     [D, 'UD-Q4_K_M', 'RTX 3090', 1, 41.55], [D, 'UD-Q4_K_M', 'RTX 4090', 1, 43.83], [D, 'UD-Q4_K_M', 'RTX 5090', 1, 74.18], [D, 'UD-Q4_K_XL', 'RTX 5090', 1, 79.54], // hackmd thc1006, llm-speed.com
     [Q, 'UD-Q4_K_M', 'RTX 4090', 1, 157.9], [Q, 'UD-Q4_K_XL', 'RTX 5090', 1, 174.9], [Q, 'UD-Q4_K_M', 'RTX 3090', 1, 123], // computingforgeeks, Unsloth, gpubattle
     [Q, 'UD-Q4_K_XL', 'RTX 5070 Ti', 2, 175], // dev.to keithval, parallèle sur mesure
     [F, 'UD-IQ3_XXS', 'RTX 3090', 1, 77.6, ddr4], // insiderllm : experts en partie en RAM
+    [M, 'UD-Q4_K_XL', 'RTX 5090', 1, 69.9], // njannasch.dev : llama.cpp, experts en partie en RAM
   ];
   for (const [f, q, g, n, tps, o] of gen) { const r = solve(cfg([[g, n]], { ctx: 4096, model: pick(f, q), ...o })), x = tps / r.tps;
     console.log('    ' + (n + 'x ' + g).padEnd(15) + pick(f, q).id.padEnd(30) + String(tps).padStart(6) + ' /' + r.tps.toFixed(0).padStart(4) + ' = ' + (x * 100).toFixed(0) + ' %'); assert(x < 1 && x > 0.2, g + f); }
@@ -113,7 +120,7 @@ test('le pont NVLink aide 2x RTX 3090, est ignoré sur RTX 4090', () => {
 const shared = r => r.best.k > 1 && ['parallel', 'gpuparallel'].includes(r.best.mode);
 test('2 x RX 6800 sans pont : parallèle rentable avec Qwen3.8-27B, pas avec Qwen4-35B', () => {
   const o = { ctx: 4096, ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } };
-  for (const model of MODELS.filter(m => m.family !== 'qwen3.8-flash-next')) {
+  for (const model of MODELS.filter(m => ['qwen3.8-27b', 'qwen4-35b-a3b'].includes(m.family))) {
     const r = solve(cfg([['RX 6800', 2]], { ...o, model })); const { parallel, chain } = r.multi;
     console.log('    ' + model.id.padEnd(28) + ' parallèle ' + (1 / parallel.time).toFixed(1).padStart(6) + '  chaîne ' + (1 / chain.time).toFixed(1).padStart(6));
     assert.equal(shared(r), model.family === 'qwen3.8-27b', model.id); } });

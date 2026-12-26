@@ -65,7 +65,7 @@
   fillForm();
   $('family').addEventListener('change', () => {
     const list = MODELS.filter(m => m.family === $('family').value), q = model().quant;
-    S.model = (list.find(m => m.quant === q) || list.find(m => m.quant === 'UD-IQ4_XS')).id;
+    S.model = (list.find(m => m.quant === q) || list.find(m => m.quant === 'UD-IQ4_XS') || list.find(m => m.bits === 4)).id;
     fillModel(); render();
   });
   $('model').addEventListener('change', () => { S.model = $('model').value; render(); });

@@ -4,7 +4,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 
 **Page : https://alaneo974.github.io/calcul-vitesse-llm/**
 
-- 3 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B
+- 4 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano
 - 259 cartes NVIDIA et AMD à refroidissement actif, multi-GPU et ponts compris
 - Répartition des poids entre VRAM, RAM et SSD
 - Comparaison de deux configurations
