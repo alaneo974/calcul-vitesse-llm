@@ -50,7 +50,13 @@ th,td{padding:7px 10px 7px 0;border-bottom:1px solid var(--line);white-space:now
 tr.on td{background:var(--soft)}td button{height:28px;padding:0 10px;font-size:13px}
 .mag{display:inline-block;height:8px;background:var(--c-dense);border-radius:0 4px 4px 0;vertical-align:middle}
 .err{color:var(--bad);font-weight:600}
-details summary{cursor:pointer;font-weight:600}details li{margin-bottom:6px}details ul{padding-left:20px}
+summary{cursor:pointer;font-weight:600;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;list-style:none}summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:6px;height:6px;border:solid var(--ink2);border-width:0 2px 2px 0;transform:translateY(-2px) rotate(-45deg);margin-right:4px;flex:none}
+details[open]>summary::before{transform:translateY(-3px) rotate(45deg)}summary:hover{color:var(--accent)}
+summary span{margin-left:auto;font-weight:400;font-size:14px;color:var(--ink2);text-align:right}
+.more{margin-top:12px}.more>summary{font-weight:500;font-size:14px;color:var(--accent)}.more>summary::before{border-color:var(--accent)}
+.list{padding:4px 18px}.list>div:not([hidden])~div{border-top:1px solid var(--line)}.list>div>details>summary{padding:13px 0}.list>div>details[open]{padding-bottom:16px}
+details li{margin-bottom:6px}details ul{padding-left:20px;margin:10px 0}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--card);font-size:13px;padding:6px 9px;border-radius:6px;display:none;max-width:280px}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}.res{order:-1}.hero{font-size:46px}}
 a{color:var(--accent)}
@@ -65,53 +71,56 @@ a{color:var(--accent)}
 <div class="col">
   <section class="card" id="cmpEdit" hidden><h2>Configuration à modifier</h2>
     <div class="seg"><button id="editA">Configuration A</button><button id="editB">Configuration B</button></div>
-    <p class="hint">B commence comme une copie de A. Les réglages ci-dessous ne changent que la configuration choisie.</p></section>
+    <p class="hint">B commence comme une copie de A.</p></section>
   <section class="card"><h2>Modèle</h2>
     <label for="family">Modèle</label><select id="family" style="margin-bottom:10px"></select>
     <label for="model">Quantification</label><select id="model"></select>
-    <p class="hint" id="modelInfo"></p>
     <p style="margin:12px 0 0;font-size:14px">Décodage spéculatif</p>
     <label class="check"><input type="checkbox" id="mtp"><span>Tête MTP du modèle</span></label>
     <label class="check"><input type="checkbox" id="dflash"><span>Brouillon DFlash 2</span></label>
-    <p class="hint">Un petit modèle propose des tokens, le grand les vérifie. Si les deux sont cochés, le plus rapide est utilisé.</p>
-    <div id="textBox" style="margin-top:12px"><label for="text">Type de texte écrit</label><select id="text"></select>
-      <p class="hint">Plus le texte est prévisible, plus il va vite.</p></div>
+    <div id="textBox" style="margin-top:12px"><label for="text">Type de texte écrit</label><select id="text"></select></div>
+    <details class="more" id="modelBox"><summary>En savoir plus</summary>
+      <p class="hint" id="modelInfo"></p>
+      <p class="hint">Décodage spéculatif : un petit modèle propose des tokens, le grand les vérifie. Si les deux cases sont cochées, le plus rapide est utilisé. Plus le texte est prévisible, plus il va vite.</p></details>
   </section>
   <section class="card"><h2>Cartes graphiques</h2>
-    <div class="row">
+    <label for="pick">Carte</label>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px"><select id="pick"></select><button class="main" id="add">Ajouter</button></div>
+    <details class="more" id="filterBox"><summary>Filtrer la liste</summary>
+    <div class="row" style="margin-top:10px">
       <div><label for="fV">Marque</label><select id="fV"><option value="">Toutes</option><option>NVIDIA</option><option>AMD</option></select></div>
       <div><label for="fS">Gamme</label><select id="fS"><option value="">Toutes</option><option value="gamer">Gamer</option><option value="pro">Pro</option></select></div>
     </div>
-    <label for="pick">Carte</label>
-    <div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px"><select id="pick"></select><button class="main" id="add">Ajouter</button></div>
+    </details>
     <div id="gpus" style="margin-top:8px"></div>
-    <label class="check"><input type="checkbox" id="bridge"><span>Pont entre les cartes (NVLink / Infinity Fabric)</span></label>
-    <p class="hint" id="bridgeInfo"></p>
-    <p class="hint" id="parInfo"></p>
+    <label class="check" id="bridgeRow"><input type="checkbox" id="bridge"><span>Pont entre les cartes (NVLink / Infinity Fabric)</span></label>
+    <details class="more" id="gpuBox"><summary>En savoir plus</summary><div id="gpuInfo"></div>
+      <p class="hint" id="bridgeInfo"></p><p class="hint" id="parInfo"></p></details>
   </section>
-  <section class="card"><h2>Processeur</h2>
+  <section class="card list">
+  <div><details id="cpuBox"><summary>Processeur<span id="cpuSum"></span></summary>
     <div class="row three">
       <div><label for="cores">Cœurs</label><input type="number" id="cores" min="1" max="384" step="1"></div>
       <div><label for="ghz">Fréquence (GHz)</label><input type="number" id="ghz" min="0.5" max="7" step="0.1"></div>
       <div><label for="isa">Instructions</label><select id="isa"><option value="16">AVX</option><option value="32">AVX2</option><option value="64">AVX-512</option><option value="1024">AMX</option></select></div>
     </div><p class="hint" id="cpuInfo"></p>
-  </section>
-  <section class="card"><h2>RAM</h2>
+  </details></div>
+  <div><details id="ramBox"><summary>RAM<span id="ramSum"></span></summary>
     <div class="row">
       <div><label for="ramP">Type</label><select id="ramP"></select></div>
       <div><label for="mts">Débit (MT/s)</label><input type="number" id="mts" min="800" max="20000" step="100"></div>
       <div><label for="ch">Canaux de 64 bits</label><select id="ch"></select></div>
       <div><label for="ram">Capacité (Go)</label><input type="number" id="ram" min="0" max="8192" step="8"></div>
     </div><p class="hint" id="ramInfo"></p>
-  </section>
-  <section class="card"><h2>SSD et carte mère</h2>
+  </details></div>
+  <div><details id="ssdBox"><summary>SSD et carte mère<span id="ssdSum"></span></summary>
     <div class="row">
       <div><label for="ssd">SSD</label><select id="ssd"></select></div>
       <div><label for="ssdN">Nombre (RAID 0)</label><input type="number" id="ssdN" min="1" max="16"></div>
       <div><label for="gen">PCIe de la carte mère</label><select id="gen"><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option><option value="5">5.0</option></select></div>
       <div><label for="lanes">Lignes par carte</label><select id="lanes"><option>1</option><option>4</option><option>8</option><option>16</option></select></div>
     </div>
-    <details><summary>Réglages avancés</summary>
+    <details class="more" id="advBox"><summary>Réglages avancés</summary>
       <div class="row" style="margin-top:12px">
         <div><label for="vres">VRAM réservée par carte (Go)</label><input type="number" id="vres" min="0" step="0.1"></div>
         <div><label for="rres">RAM réservée au système (Go)</label><input type="number" id="rres" min="0" step="1"></div>
@@ -122,51 +131,67 @@ a{color:var(--accent)}
       </div>
       <p class="hint">Les latences sont des ordres de grandeur. Mettez-les à 0 pour ne garder que la bande passante.</p>
     </details>
+  </details></div>
   </section>
 </div>
 <div class="col res">
   <section class="card" id="cmpCard" hidden><h2>Comparaison</h2><p id="cmpSay" aria-live="polite"></p><div class="scroll"><table id="cmp"></table></div></section>
-  <section class="card" aria-live="polite"><div id="hero"></div></section>
-  <section class="card" id="textCard"><h2>Vitesse selon le type de texte (contexte court)</h2><div class="scroll"><table id="texts"></table></div></section>
-  <section class="card" id="splitCard"><h2>D’où vient cette vitesse (contexte court)</h2><div class="scroll"><table id="split"></table></div><p class="hint" id="splitInfo"></p></section>
-  <section class="card" id="curveCard"><details id="curveBox"><summary>Graphique : vitesse selon la taille du contexte</summary>
-    <div id="curve" style="margin-top:14px"></div><p class="hint" id="curveNote"></p>
-    <details style="margin-top:10px"><summary style="font-weight:500;font-size:14px">Voir les valeurs</summary><div class="scroll tall"><table id="curveTable"></table></div></details></details></section>
-  <section class="card" id="placeCard"><h2>Où sont rangés les poids, fenêtre pleine</h2><div class="legend" id="legend"></div><div id="place"></div><p class="hint" id="hitInfo" style="margin:0 0 6px"></p><p class="hint" style="margin:0">Une carte « 32 Go » contient 32 Gio, soit 34,4 Go décimaux, moins la réserve.</p></section>
-  <section class="card" id="sensCard"><h2>Gain si on doublait un seul composant (contexte court)</h2><table id="sens"></table></section>
-  <section class="card" id="modeCard"><h2>Façons de répartir le calcul (contexte court)</h2><div class="scroll"><table id="modes"></table></div>
-    <p class="hint">Le résultat affiché en haut utilise la plus rapide, et écarte une carte ou la RAM si elle ralentit l’ensemble.</p></section>
-  <section class="card"><details id="rankBox"><summary>Comparer les cartes entre elles</summary>
-    <p class="hint" style="margin:10px 0">Une seule carte de chaque modèle, en contexte court, avec votre quantification, votre processeur, votre RAM et votre SSD.</p>
-    <div class="scroll tall"><table id="rank"></table></div></details>
+  <section class="card"><div id="hero" aria-live="polite"></div>
+    <details class="more" id="moreBox"><summary>Plus de détails</summary><div id="more"></div></details></section>
+  <section class="card" id="placeCard"><h2>Où sont rangés les poids</h2><div class="legend" id="legend"></div><div id="place"></div>
+    <details class="more" id="placeBox"><summary>Voir le détail</summary><div id="placeInfo"></div><p class="hint" id="hitInfo"></p><p class="hint">Mesuré avec la fenêtre pleine. Une carte « 32 Go » contient 32 Gio, soit 34,4 Go décimaux, moins la réserve.</p></details></section>
+  <section class="card list">
+    <div id="textCard"><details id="textsBox"><summary>Vitesse selon le type de texte<span id="textSum"></span></summary><div class="scroll"><table id="texts"></table></div></details></div>
+    <div id="splitCard"><details id="splitBox"><summary>D’où vient cette vitesse<span id="splitSum"></span></summary><div class="scroll"><table id="split"></table></div><p class="hint" id="splitInfo"></p></details></div>
+    <div id="sensCard"><details id="sensBox"><summary>Quel composant améliorer<span id="sensSum"></span></summary><p class="hint" style="margin:0 0 6px">Gain de vitesse si on doublait un seul composant.</p><table id="sens"></table></details></div>
+    <div id="modeCard"><details id="modeBox"><summary>Façons de répartir le calcul<span id="modeSum"></span></summary><div class="scroll"><table id="modes"></table></div>
+      <p class="hint">Le résultat utilise la plus rapide, et écarte une carte ou la RAM si elle ralentit l’ensemble.</p></details></div>
+    <div id="curveCard"><details id="curveBox"><summary>Vitesse selon la taille du contexte<span>graphique</span></summary>
+      <div id="curve"></div><p class="hint" id="curveNote"></p>
+      <details class="more"><summary>Voir les valeurs</summary><div class="scroll tall"><table id="curveTable"></table></div></details></details></div>
+    <div><details id="rankBox"><summary>Classement des cartes<span>259 cartes</span></summary>
+      <p class="hint" style="margin:0 0 10px">Une seule carte de chaque modèle, en contexte court, avec le reste de votre configuration.</p>
+      <div class="scroll tall"><table id="rank"></table></div></details></div>
   </section>
-  <section class="card"><details><summary>Comment c’est calculé, et ce que le calcul ignore</summary>
-    <ul style="margin-top:12px">
+  <section class="card list"><div><details id="helpBox"><summary>Comment c’est calculé</summary>
+    <details class="more"><summary>Le principe</summary><ul>
       <li><b>Principe.</b> Pour écrire un token, il faut lire en mémoire tous les poids utiles. Pour chaque composant : <b>temps = octets lus ÷ bande passante</b> (ou le temps de calcul, s’il est plus long). C’est le <a href="https://learn.arm.com/learning-paths/cross-platform/llm-decode-roofline/how-decode-uses-memory/">modèle « roofline »</a>.</li>
       <li><b>Selon la répartition des poids.</b> La carte, la RAM et le SSD travaillent en général l’un après l’autre, car chaque couche attend la précédente. Les temps s’additionnent : Go lus en VRAM ÷ débit VRAM + Go lus en RAM ÷ débit RAM + Go lus sur SSD ÷ débit SSD, plus les échanges. Vitesse = 1 ÷ temps total. Quelques Go lus en RAM pèsent donc bien plus lourd qu’en VRAM.</li>
       <li><b>Carte et RAM en même temps.</b> Dans une couche à experts, le processeur peut lire ses experts en RAM pendant que la carte lit les siens : seul le plus lent compte. Le calcul n’utilise cette méthode que si elle est plus rapide. L’attention, elle, reste faite avant.</li>
+      <li><b>Puissance de calcul.</b> Chaque opération dure le plus long des deux : lire les poids ou calculer avec. Il faut environ 7 à 14 milliards d’opérations par token pour les modèles à experts, et plus de 50 pour le modèle dense. La puissance d’une carte est son pic FP16, unités matricielles comprises.</li>
+      <li><b>Lecture du prompt.</b> Les tokens du prompt sont traités ensemble : les poids sont lus une seule fois et le calcul devient le frein. Le chiffre suppose que tous les composants travaillent en même temps ; il est surtout optimiste pour les prompts courts.</li>
+    </ul></details>
+    <details class="more"><summary>Décodage spéculatif</summary><ul>
       <li><b>Brouillon.</b> Un petit modèle propose plusieurs tokens, et le grand les vérifie en une seule passe : les mêmes poids lus servent à plusieurs tokens, sans changer le texte. Le calcul compare les méthodes cochées et garde la plus rapide, avec le meilleur nombre de tokens : aucun brouillon, la tête MTP du modèle (un token après l’autre, 7 au plus) ou <a href="https://inco.ai/blog/dflash2/">DFlash 2</a> (tout un bloc d’un coup, 15 au plus). Vérifier plus de tokens oblige à lire plus d’experts : proposer davantage n’est donc pas toujours mieux.</li>
       <li><b>Tokens acceptés.</b> Ils viennent des mesures publiées avec les brouillons de <a href="https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2">Flash-Next</a>, <a href="https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2">Qwen4-35B</a> (<a href="https://huggingface.co/dymoo/Qwen4-35B-A3B-DFlash2">MTP</a>), <a href="https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2">Qwen3.8-27B</a> et <a href="https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2">Mistral 5 Nano</a>. Le calcul suppose que chaque token a la même chance d’être bon. Pour le JSON, une seule <a href="https://github.com/jesdga95/basalt/pull/4207">mesure</a>, sur Qwen3.8-27B, sert pour tous les modèles : c’est le chiffre le moins sûr.</li>
-      <li><b>Limite connue.</b> En JSON, quand Mistral 5 Nano déborde en RAM, un moteur dépasse encore ce calcul : <a href="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt">Basalt</a> annonce jusqu’à 1 700 tokens/s en JSON sur une RTX 5090. Cause probable : les tokens vérifiés ensemble réutilisent souvent les mêmes experts, alors que le calcul les suppose indépendants.</li>
+    </ul></details>
+    <details class="more"><summary>Modèles et contexte</summary><ul>
       <li><b>Modèles à experts (Flash-Next, Qwen4-35B, Mistral 5 Nano).</b> Ils lisent très peu : 10 experts sur 512 ou 8 sur 256 par couche, et 16 petites lignes de la table n-gram par token (Qwen seulement). L’attention ne consulte que 2 048 tokens du contexte au plus.</li>
       <li><b>Modèle dense (Qwen3.8-27B).</b> Il lit tous ses poids à chaque token, plus tout le contexte : il ralentit nettement quand la conversation s’allonge.</li>
       <li><b>Fenêtre maximale.</b> C’est le plus grand contexte qui garde au moins la moitié de la vitesse obtenue avec 4 096 tokens, dans la limite du modèle. Le placement des poids est recalculé pour chaque taille de contexte.</li>
       <li><b>Cache du contexte.</b> Le cache KV est en int8 : un octet par valeur, deux fois moins qu’en FP16. Les états récurrents des couches linéaires restent en FP16.</li>
+    </ul></details>
+    <details class="more"><summary>Où vont les poids</summary><ul>
       <li><b>Placement.</b> Le contexte va en VRAM, avant les experts : ailleurs, chaque couche d’attention devrait l’attendre. Un optimiseur linéaire répartit les poids entre VRAM, RAM et SSD pour minimiser le temps. La table engram (n-gram) prend ensuite la place restée libre, en VRAM, puis en RAM, et enfin sur le SSD. Elle passe en dernier, car seules 16 petites lignes sont lues par token.</li>
       <li><b>Placement dynamique des experts.</b> D’un token à l’autre, le modèle rappelle souvent les mêmes experts. Des moteurs comme <a href="https://github.com/Niko1221/Strata/blob/main/docs/HOW_IT_WORKS.md">Strata</a> ou <a href="https://www.lmsys.org/blog/2026-12-02-paged-experts">SGLang</a> gardent en VRAM ceux qui ont servi récemment et remplacent les autres pendant la génération. Une liste fixe marche mal : <a href="https://github.com/ggml-org/llama.cpp/pull/27861">les experts utiles changent avec le sujet</a>. Le calcul suit l’ordre VRAM, puis RAM, puis SSD : le SSD ne reçoit que les experts les moins demandés, quand la RAM est pleine. Un poids lu sur le SSD passe d’abord par la RAM et en consomme le débit.</li>
       <li><b>Part des experts trouvés en VRAM.</b> Elle vient de mesures de la communauté. Flash-Next : 43 % des experts en VRAM suffisent à <a href="https://insiderllm.com/guides/strata-vs-llama-cpp-rtx-3090/">98,7 % des lectures</a>. Qwen4 : 23 % suffisent à <a href="https://github.com/Niko1221/Strata/issues/10810">84 %</a>, 72 % à <a href="https://github.com/Niko1221/Strata/pull/11519">environ 99 %</a>. Mistral 5 Nano : 14,6 % suffisent à <a href="https://carteakey.dev/blog/local-inference/nemochonk-95b-on-an-rtx-4070/">76,7 %</a>, 32 % à <a href="https://github.com/jesdga95/basalt/pull/4112">92,9 %</a>. Ces chiffres varient avec le texte et le moteur.</li>
+      <li><b>Poids en RAM ou sur SSD.</b> Les poids en RAM sont calculés par le processeur, ou envoyés aux cartes par le PCIe si c’est plus rapide. Le SSD doit contenir le modèle.</li>
+    </ul></details>
+    <details class="more"><summary>Plusieurs cartes</summary><ul>
       <li><b>Parallèle.</b> Les cartes se partagent chaque couche, puis échangent leurs résultats deux fois par couche. Sans pont, chaque échange est compté à 33 µs, une <a href="https://github.com/vllm-project/vllm/issues/70861">mesure sur vLLM</a> par le PCIe. Un <a href="https://dev.to/keithval/2888-toks-on-2x-rtx-5070-ti-a-custom-tp2-for-qwen4-35b-a3b-where-p2p-is-blocked-3ffb">moteur sur mesure</a> est descendu entre 4 et 7 µs : la valeur se change dans les réglages avancés. Le parallèle est donc rentable si les couches sont longues à lire (modèle dense), et peu rentable ou perdant si elles sont très courtes (modèle à experts). Le calcul essaie les deux et garde le plus rapide.</li>
       <li><b>En chaîne.</b> Chaque carte traite ses couches à son tour : les temps s’additionnent, avec très peu d’échanges. Une carte de plus apporte alors de la VRAM, mais pas de bande passante.</li>
-      <li><b>Poids en RAM ou sur SSD.</b> Les poids en RAM sont calculés par le processeur, ou envoyés aux cartes par le PCIe si c’est plus rapide. Le SSD doit contenir le modèle.</li>
-      <li><b>Puissance de calcul.</b> Chaque opération dure le plus long des deux : lire les poids ou calculer avec. Il faut environ 7 à 14 milliards d’opérations par token pour les modèles à experts, et plus de 50 pour le modèle dense. La puissance d’une carte est son pic FP16, unités matricielles comprises.</li>
-      <li><b>Lecture du prompt.</b> Les tokens du prompt sont traités ensemble : les poids sont lus une seule fois et le calcul devient le frein. Le chiffre suppose que tous les composants travaillent en même temps ; il est surtout optimiste pour les prompts courts.</li>
       <li><b>Pont.</b> Il relie deux cartes identiques compatibles et rend leurs échanges presque gratuits, donc le parallèle presque toujours rentable. Avec plus de deux cartes, chaque paire pontée peut travailler en parallèle, et les paires se suivent à la chaîne.</li>
-      <li><b>Non pris en compte.</b> Compatibilité logicielle, requêtes simultanées, températures, baisse de fréquence en charge.</li>
+    </ul></details>
+    <details class="more"><summary>Limites</summary><ul>
       <li><b>En pratique, on est loin en dessous.</b> Un plafond théorique n’est pas une prévision : les meilleures mesures de la communauté comparées ici atteignent 25 à 85 % de ce plafond en génération sans brouillon, moins de 50 % en lecture du prompt.</li>
-    </ul>
+      <li><b>Limite connue.</b> En JSON, quand Mistral 5 Nano déborde en RAM, un moteur dépasse encore ce calcul : <a href="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt">Basalt</a> annonce jusqu’à 1 700 tokens/s en JSON sur une RTX 5090. Cause probable : les tokens vérifiés ensemble réutilisent souvent les mêmes experts, alors que le calcul les suppose indépendants.</li>
+      <li><b>Non pris en compte.</b> Compatibilité logicielle, requêtes simultanées, températures, baisse de fréquence en charge.</li>
+    </ul></details>
+    <details class="more"><summary>Sources</summary>
     <p class="hint">Sources : configurations officielles et fichiers GGUF d’Unsloth pour <a href="https://huggingface.co/Qwen/Qwen3.8-Flash-Next">Flash-Next</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> (<a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main">GGUF</a>) et <a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> (<a href="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main">GGUF</a>), tableaux de spécifications <a href="https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units">NVIDIA</a> et <a href="https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units">AMD</a>, <a href="https://www.nvidia.com/en-us/design-visualization/desktop-graphics/">gamme RTX PRO</a>.</p>
-  </details></section>
+    </details>
+  </details></div></section>
 </div></div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=3"></script><script src="engine.js?v=7"></script><script src="app.js?v=7"></script>
+<script src="gpus.js?v=3"></script><script src="engine.js?v=8"></script><script src="app.js?v=8"></script>
 </body></html>
