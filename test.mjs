@@ -94,13 +94,16 @@ test('prix d’occasion : chaque ligne vise une carte de la liste, avec un prix 
   for (const type of ['DDR4', 'DDR5']) { const p = [16, 32, 64, 128].map(g => ramPrice(type, g).price); p.forEach((x, i) => assert(!i || x > p[i - 1])); }
   assert.equal(ramPrice('DDR3', 16), null); console.log('    ' + all.length + ' cartes avec un prix'); });
 test('cartes mères : ports, second processeur, RAM et prix', () => {
-  const { BOARDS, CPUS, cpuFor, ports, maxRam, slots, fit, upgrade, moreRam } = globalThis.BOARD, P = globalThis.PRICES, B = n => BOARDS.find(b => b.name.includes(n));
+  const { BOARDS, CPUS, cpuFor, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = globalThis.BOARD, P = globalThis.PRICES, B = n => BOARDS.find(b => b.name.includes(n));
   for (const b of BOARDS) { assert(['DDR4', 'DDR5'].includes(b.ram) && b.max && cpuFor(b), b.name); assert(P.boards[b.name].price > 50, b.name); }
   for (const [t, l] of [['boards', BOARDS], ['cpus', CPUS]]) for (const n of Object.keys(P[t])) assert(l.some(x => x.name === n), n);
   assert.equal(ports(B('B550-I'), 1), 1); assert.equal(ports(B('X10DRG'), 1), 2); assert.equal(ports(B('X10DRG'), 2), 4); assert.equal(maxRam(B('X10DRG'), 1), 512);
   assert.deepEqual(slots(B('X670E'), 1, 1), [[5, 16]]); assert.deepEqual(slots(B('X670E'), 1, 3), [[5, 8], [5, 8], [4, 2]]);
   const s = { board: B('B550-I').id, cpus: 1, cores: 8, ghz: 3.8, isa: 32, mts: 3200, ch: 2, ram: 32 };
-  assert.deepEqual(fit({ ...s, ram: 999, mts: 6000, ch: 8 }, B('B550-I')), { ...s, ram: 64 });
+  assert.deepEqual(fit({ ...s, ram: 999, mts: 6000, ch: 8 }, B('B550-I')), { ...s, ch: 4, ram: 64 });
+  // 1, 2 et 4 canaux sont acceptés partout ; une carte mère neuve part de son vrai nombre de canaux.
+  for (const b of BOARDS) for (let c = 1; c <= b.cpus; c++) { for (const ch of [1, 2, 4]) assert.equal(fit({ ...s, cpus: c, ch }, b).ch, ch, b.name); assert(maxCh(b, c) >= b.ch * c); assert.equal(fit({ ...s, cpus: c }, b, true).ch, b.ch * c); }
+  assert(moreRam({ ...s, ch: 4 }, B('B550-I'), 32, P).text.startsWith('Remplacer'));
   // Même socket et même RAM : seulement la carte mère. AM5 : processeur et DDR5 en plus. Deux sockets : deux processeurs et RAM serveur.
   const up = (n, c = 1, x = s, from = 'B550-I') => upgrade(x, B(from), B(n), c, P), xeon = P.cpus['Xeon E5-2680 v4'].price;
   near(up('B550 Tomahawk').price, 115); assert.equal(up('B550 Tomahawk').set.ram, undefined);

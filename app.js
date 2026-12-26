@@ -1,6 +1,6 @@
 (function () {
   const { TEXTS, MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow } = LLM;
-  const { BOARDS, cpuFor, genOf, ports, maxRam, slots, fit, upgrade, moreRam } = BOARD;
+  const { BOARDS, cpuFor, genOf, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = BOARD;
   const $ = id => document.getElementById(id);
   const fmt = (v, d = 1) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
   const speed = v => fmt(v, v < 1000 ? 1 : 0);
@@ -49,7 +49,7 @@
   function fillBoard() {
     const b = boardOf(S);
     opts($('ramP'), [...RAM.filter(([n, v]) => !b || (n.startsWith(b.ram) && (!b.mts || v <= b.mts))), ['Personnalisé', '']]);
-    opts($('ch'), CHANNELS.filter(([v]) => !b || v <= b.ch * S.cpus).map(([v, t]) => [t, v]));
+    opts($('ch'), CHANNELS.filter(([v]) => !b || v <= maxCh(b, S.cpus)).map(([v, t]) => [t, v]));
     $('board').value = S.board; $('cpus').value = S.cpus;
     $('cpusBox').hidden = !b || b.cpus < 2; $('pcieRow').hidden = !!b;
     $('ram').max = b ? maxRam(b, S.cpus) : 8192;
@@ -234,7 +234,8 @@
     $('ssdSum').textContent = `${cfg.ssd.bw ? num(cfg.ssd.bw * cfg.ssd.count) + ' Go/s' : 'sans SSD'}`;
     drawBoard();
     $('cpuInfo').textContent = `Puissance de calcul : ${fmt(cfg.cpu.tflops, 2)} TFLOPS`;
-    $('ramInfo').textContent = `Bande passante : ${fmt(r.ramBw)} Go/s`;
+    const mb = boardOf(S), real = mb ? mb.ch * S.cpus : S.ch;
+    $('ramInfo').textContent = `Bande passante : ${fmt(r.ramBw)} Go/s${S.ch > real ? `. Cette carte mère n’a que ${real} canaux : débit théorique.` : ''}`;
 
     $('gpus').innerHTML = S.gpus.length ? S.gpus.map(([id, n], i) => {
       const g = byId[id];

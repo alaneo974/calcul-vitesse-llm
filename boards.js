@@ -39,6 +39,8 @@ Xeon E5-2680 v4|LGA 2011-3|14|2.4|32`;
   const genOf = mts => (mts < 2133 ? 'DDR3' : mts < 4800 ? 'DDR4' : 'DDR5');
   const ports = (board, cpus) => board.banks.slice(0, cpus).flat().length;
   const maxRam = (board, cpus) => board.max * cpus / board.cpus;
+  /* Canaux proposés : toujours au moins 4, même si la carte mère en a moins. Le réglage de départ reste son vrai nombre de canaux. */
+  const maxCh = (board, cpus) => Math.max(4, board.ch * cpus);
   /* Les ports utilisés par n cartes, du plus rapide au plus lent : [[génération, lignes], …]. */
   const slots = (board, cpus, n) => board.banks.slice(0, cpus).flat().map(s => [s.gen, n > 1 ? s.shared : s.lanes])
     .sort((a, b) => 2 ** b[0] * b[1] - 2 ** a[0] * a[1]).slice(0, n);
@@ -48,7 +50,7 @@ Xeon E5-2680 v4|LGA 2011-3|14|2.4|32`;
     s.cpus = Math.min(board.cpus, Math.max(1, s.cpus));
     if (genOf(s.mts) !== board.ram) s.mts = board.ram === 'DDR4' ? 3200 : 5600;
     if (board.mts) s.mts = Math.min(s.mts, board.mts);
-    s.ch = fresh ? board.ch * s.cpus : Math.min(s.ch, board.ch * s.cpus);
+    s.ch = fresh ? board.ch * s.cpus : Math.min(s.ch, maxCh(board, s.cpus));
     s.ram = Math.min(s.ram, maxRam(board, s.cpus));
     return s;
   }
@@ -84,11 +86,11 @@ Xeon E5-2680 v4|LGA 2011-3|14|2.4|32`;
     } else if (cpus < s.cpus) set.cores = Math.round(s.cores * cpus / s.cpus);
     const keepRam = s.ram > 0 && cur.ram === board.ram && cur.reg === board.reg && s.ram <= max;
     if (keepRam && !(board.reg && cpus > s.cpus)) {
-      set.ch = Math.min(s.ch, board.ch * cpus); if (board.mts) set.mts = Math.min(s.mts, board.mts);
+      set.ch = Math.min(s.ch, maxCh(board, cpus)); if (board.mts) set.mts = Math.min(s.mts, board.mts);
     } else {
       // Le second processeur a besoin de ses propres barrettes : autant que le premier.
       const more = keepRam ? s.ram : 0;
-      const m = more ? (s.ram * 2 <= max ? { gib: s.ram * 2, ch: Math.min(s.ch * 2, board.ch * cpus), price: P.rdimm[board.ram].price * more, text: `${more} Go de ${board.ram} serveur` } : null) : memory(board, cpus, s.ram, P);
+      const m = more ? (s.ram * 2 <= max ? { gib: s.ram * 2, ch: Math.min(s.ch * 2, maxCh(board, cpus)), price: P.rdimm[board.ram].price * more, text: `${more} Go de ${board.ram} serveur` } : null) : memory(board, cpus, s.ram, P);
       if (!m) return null;
       parts.push(m.text); price += m.price;
       Object.assign(set, { ram: m.gib, ch: m.ch, mts: board.mts || (board.ram === 'DDR4' ? 3200 : 5600) });
@@ -99,17 +101,17 @@ Xeon E5-2680 v4|LGA 2011-3|14|2.4|32`;
   /* Ajouter environ gib Go de RAM sur la carte mère, en supposant une barrette par canal utilisé : { price, ram, text } ou null.
    * Sans emplacement libre, tout est remplacé. */
   function moreRam(s, board, gib, P) {
-    const max = maxRam(board, s.cpus), free = board.dimms * s.cpus - (s.ram ? s.ch : 0);
+    const max = maxRam(board, s.cpus), used = Math.min(s.ch, board.dimms * s.cpus), free = board.dimms * s.cpus - (s.ram ? used : 0);
     if (board.reg) {
       const n = s.ch, one = gib, add = n * one; // gib : taille d'une barrette
       if (free >= n && s.ram + add <= max) return { price: P.rdimm[board.ram].price * add, ram: s.ram + add, text: `Ajouter ${n} × ${one} Go de ${board.ram} serveur` };
       return add > s.ram && add <= max ? { price: P.rdimm[board.ram].price * add, ram: add, text: `Remplacer la RAM par ${n} × ${one} Go de ${board.ram} serveur` } : null;
     }
-    const lot = P.ramPrice(board.ram, gib, free), all = P.ramPrice(board.ram, s.ram + gib, board.dimms, s.ch);
+    const lot = P.ramPrice(board.ram, gib, free), all = P.ramPrice(board.ram, s.ram + gib, board.dimms, used);
     if (s.ram + gib > max) return null;
     if (lot) return { price: lot.price, ram: s.ram + gib, text: `Ajouter ${gib} Go de ${board.ram}` };
     return all ? { price: all.price, ram: s.ram + gib, text: `Remplacer la RAM par ${s.ram + gib} Go de ${board.ram}` } : null;
   }
 
-  root.BOARD = { BOARDS, CPUS, cpuFor, genOf, ports, maxRam, slots, fit, upgrade, moreRam };
+  root.BOARD = { BOARDS, CPUS, cpuFor, genOf, ports, maxRam, maxCh, slots, fit, upgrade, moreRam };
 })(globalThis);
