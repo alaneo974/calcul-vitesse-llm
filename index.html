@@ -102,15 +102,23 @@ a{color:var(--accent)}
       <div><label for="fS">Gamme</label><select id="fS"><option value="">Toutes</option><option value="gamer">Gamer</option><option value="pro">Pro</option></select></div>
     </div>
     </details>
-    <div id="gpus" style="margin-top:8px"></div>
+    <div id="gpus" style="margin-top:8px"></div><div id="portInfo"></div>
     <label class="check" id="bridgeRow"><input type="checkbox" id="bridge"><span>Pont entre les cartes (NVLink / Infinity Fabric)</span></label>
     <details class="more" id="gpuBox"><summary>En savoir plus</summary><div id="gpuInfo"></div>
       <p class="hint" id="bridgeInfo"></p><p class="hint" id="parInfo"></p></details>
   </section>
   <section class="card list">
+  <div><details id="boardBox"><summary>Carte mère<span id="boardSum"></span></summary>
+    <label for="board">Modèle</label><select id="board"></select>
+    <div id="cpusBox" style="margin-top:10px"><label for="cpus">Processeurs installés</label><select id="cpus"><option value="1">1</option><option value="2">2</option></select></div>
+    <div class="row" id="pcieRow" style="margin-top:10px">
+      <div><label for="gen">PCIe de la carte mère</label><select id="gen"><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option><option value="5">5.0</option></select></div>
+      <div><label for="lanes">Lignes par carte</label><select id="lanes"><option>1</option><option>4</option><option>8</option><option>16</option></select></div>
+    </div><p class="hint" id="boardInfo"></p>
+  </details></div>
   <div><details id="cpuBox"><summary>Processeur<span id="cpuSum"></span></summary>
     <div class="row three">
-      <div><label for="cores">Cœurs</label><input type="number" id="cores" min="1" max="384" step="1"></div>
+      <div><label for="cores">Cœurs (total)</label><input type="number" id="cores" min="1" max="384" step="1"></div>
       <div><label for="ghz">Fréquence (GHz)</label><input type="number" id="ghz" min="0.5" max="7" step="0.1"></div>
       <div><label for="isa">Instructions</label><select id="isa"><option value="16">AVX</option><option value="32">AVX2</option><option value="64">AVX-512</option><option value="1024">AMX</option></select></div>
     </div><p class="hint" id="cpuInfo"></p>
@@ -123,12 +131,10 @@ a{color:var(--accent)}
       <div><label for="ram">Capacité (Go)</label><input type="number" id="ram" min="0" max="8192" step="8"></div>
     </div><p class="hint" id="ramInfo"></p>
   </details></div>
-  <div><details id="ssdBox"><summary>SSD et carte mère<span id="ssdSum"></span></summary>
+  <div><details id="ssdBox"><summary>SSD et réglages avancés<span id="ssdSum"></span></summary>
     <div class="row">
       <div><label for="ssd">SSD</label><select id="ssd"></select></div>
       <div><label for="ssdN">Nombre (RAID 0)</label><input type="number" id="ssdN" min="1" max="16"></div>
-      <div><label for="gen">PCIe de la carte mère</label><select id="gen"><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option><option value="5">5.0</option></select></div>
-      <div><label for="lanes">Lignes par carte</label><select id="lanes"><option>1</option><option>4</option><option>8</option><option>16</option></select></div>
     </div>
     <details class="more" id="advBox"><summary>Réglages avancés</summary>
       <div class="row" style="margin-top:12px">
@@ -155,7 +161,7 @@ a{color:var(--accent)}
     <div id="splitCard"><details id="splitBox"><summary>D’où vient cette vitesse<span id="splitSum"></span></summary><div class="scroll"><table id="split"></table></div><p class="hint" id="splitInfo"></p></details></div>
     <div id="sensCard"><details id="sensBox"><summary>Quel composant améliorer<span id="sensSum"></span></summary><p class="hint" style="margin:0 0 6px">Gain de vitesse si on doublait un seul composant.</p><table id="sens"></table>
       <h3 style="font-size:15px;margin:20px 0 4px">Le meilleur achat selon le budget</h3>
-      <p class="hint" style="margin:0 0 10px">Vitesse obtenue après l’achat d’occasion d’une ou deux cartes identiques, ou de RAM. La ligne relie les meilleurs achats : aucun autre ne va plus vite pour moins cher.</p>
+      <p class="hint" style="margin:0 0 10px">Vitesse obtenue après l’achat d’occasion d’une ou deux cartes identiques, de RAM ou d’une carte mère. Si les ports manquent, le prix comprend une nouvelle carte mère et ce qu’elle impose. La ligne relie les meilleurs achats : aucun autre ne va plus vite pour moins cher.</p>
       <div style="max-width:220px;margin-bottom:12px"><label for="budget">Budget maximum</label><select id="budget"><option value="500">500 €</option><option value="1000">1 000 €</option><option value="2000" selected>2 000 €</option><option value="5000">5 000 €</option><option value="10000">10 000 €</option><option value="40000">Sans limite</option></select></div>
       <div class="legend" id="buyKeys"></div><p id="buySay" aria-live="polite"></p><div id="buy" class="plot"></div>
       <div class="scroll"><table id="buyTable"></table></div><p class="hint" id="buyNote"></p></details></div>
@@ -195,15 +201,17 @@ a{color:var(--accent)}
     <details class="more"><summary>Plusieurs cartes</summary><ul>
       <li><b>Parallèle.</b> Les cartes se partagent chaque couche, puis échangent leurs résultats deux fois par couche. Sans pont, chaque échange est compté à 33 µs, une <a href="https://github.com/vllm-project/vllm/issues/70861">mesure sur vLLM</a> par le PCIe. Un <a href="https://dev.to/keithval/2888-toks-on-2x-rtx-5070-ti-a-custom-tp2-for-qwen4-35b-a3b-where-p2p-is-blocked-3ffb">moteur sur mesure</a> est descendu entre 4 et 7 µs : la valeur se change dans les réglages avancés. Le parallèle est donc rentable si les couches sont longues à lire (modèle dense), et peu rentable ou perdant si elles sont très courtes (modèle à experts). Le calcul essaie les deux et garde le plus rapide.</li>
       <li><b>En chaîne.</b> Chaque carte traite ses couches à son tour : les temps s’additionnent, avec très peu d’échanges. Une carte de plus apporte alors de la VRAM, mais pas de bande passante.</li>
+      <li><b>Ports de la carte mère.</b> Chaque carte prend un port, la plus rapide sur le meilleur. Sur beaucoup de cartes mères, le premier port passe de 16 à 8 lignes dès qu’une deuxième carte est posée. Avec deux sockets, chaque processeur alimente ses propres ports : sans le second, <a href="https://oldrigrevive.com/lga-2011-3/motherboards/huananzhi-x99-f8d-plus/">une partie des ports est éteinte</a>. Le ralentissement des échanges entre les deux processeurs n’est pas compté.</li>
       <li><b>Pont.</b> Il relie deux cartes identiques compatibles et rend leurs échanges presque gratuits, donc le parallèle presque toujours rentable. Avec plus de deux cartes, chaque paire pontée peut travailler en parallèle, et les paires se suivent à la chaîne.</li>
     </ul></details>
     <details class="more"><summary>Limites</summary><ul>
       <li><b>En pratique, on est loin en dessous.</b> Un plafond théorique n’est pas une prévision : les meilleures mesures de la communauté comparées ici atteignent 25 à 85 % de ce plafond en génération sans brouillon, moins de 50 % en lecture du prompt.</li>
       <li><b>Limite connue.</b> En JSON, quand Mistral 5 Nano déborde en RAM, un moteur dépasse encore ce calcul : <a href="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt">Basalt</a> annonce jusqu’à 1 700 tokens/s en JSON sur une RTX 5090. Cause probable : les tokens vérifiés ensemble réutilisent souvent les mêmes experts, alors que le calcul les suppose indépendants.</li>
-      <li><b>Non pris en compte.</b> Compatibilité logicielle, requêtes simultanées, températures, baisse de fréquence en charge.</li>
+      <li><b>Non pris en compte.</b> Compatibilité logicielle, requêtes simultanées, températures, baisse de fréquence en charge. Les ports sont comptés un par carte : une carte épaisse peut en couvrir deux, et demander une rallonge PCIe (riser).</li>
     </ul></details>
     <details class="more"><summary>Sources</summary>
     <p class="hint">Sources : configurations officielles et fichiers GGUF d’Unsloth pour <a href="https://huggingface.co/Qwen/Qwen3.8-Flash-Next">Flash-Next</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> (<a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main">GGUF</a>) et <a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> (<a href="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main">GGUF</a>), tableaux de spécifications <a href="https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units">NVIDIA</a> et <a href="https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units">AMD</a>, <a href="https://www.nvidia.com/en-us/design-visualization/desktop-graphics/">gamme RTX PRO</a>.</p>
+    <p class="hint">Cartes mères : fiches des fabricants, dont <a href="https://rog.asus.com/motherboards/rog-strix/rog-strix-b550-i-gaming-model/spec/">B550-I</a>, <a href="https://rog.asus.com/motherboards/rog-strix/rog-strix-b650e-i-gaming-wifi-model/spec/">B650E-I</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/proart/proart-x670e-creator-wifi/techspec/">ProArt X670E</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/workstation/pro-ws-trx50-sage-wifi/">TRX50-SAGE</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/workstation/pro-ws-wrx90e-sage-se/">WRX90E-SAGE</a>, <a href="https://www.supermicro.com/en/products/motherboard/h12ssl-i">H12SSL-i</a>, <a href="https://www.huananzhi.com/en/list_6/38.html">X99-F8D Plus</a>, et <a href="https://www.guru3d.com/news-story/asus-proart-x570-creator-wifi-motherboard-has-two-thunderbolt-4-ports.html">Guru3D</a> pour la ProArt X570. Les sources se contredisent parfois sur la RAM maximale (B650, X99-F8D Plus) : vérifiez la fiche de votre révision.</p>
     </details>
   </details></div></section>
 </div>
@@ -217,9 +225,11 @@ a{color:var(--accent)}
     <div><details id="mktSmall"><summary>Cartes de moins de 16 Go<span>graphiques</span></summary><div id="mktLow" class="col"></div></details></div>
     <div><details id="mktList"><summary>Tous les prix des cartes<span id="mktSum"></span></summary><div class="scroll tall"><table id="mktTable"></table></div></details></div>
     <div><details id="ramList"><summary>Prix de la RAM DDR4 et DDR5<span id="ramPrices"></span></summary><div class="scroll"><table id="ramTable"></table></div></details></div>
+    <div><details id="boardList"><summary>Cartes mères et processeurs<span id="boardPrices"></span></summary><div class="scroll"><table id="boardTable"></table></div></details></div>
     <div><details id="srcList"><summary>D’où viennent les prix</summary><ul>
       <li><b>Leboncoin.</b> Prix demandés pour des cartes seules qui fonctionnent. On garde la valeur du milieu. Ils ont été relevés par un moteur de recherche, qui ne donne pas toujours la date des annonces.</li>
       <li><b>eBay.</b> Prix du milieu des ventes conclues, publiés par <a href="https://www.pcprice.watch/gpu-prices">pcprice.watch</a>, <a href="https://gpusold.com/">GPU Sold</a> et <a href="https://easyflip.ai/blog/top-10-graphics-cards-ebay-sold-prices">EasyFlip</a>. Pour les cartes rares, ce sont des prix demandés, moins sûrs : annonces eBay, <a href="https://gpudojo.com/">GPUDojo</a> ou <a href="https://bestvaluegpu.com/">BestValueGPU</a>.</li>
+      <li><b>Cartes mères et processeurs.</b> Valeur du milieu de quelques annonces, sans ventes vérifiées : ce sont les prix les moins sûrs. La RAM serveur vient des ventes eBay relevées par DimmDeals, au Go.</li>
       <li><b>Prix affiché.</b> La moyenne des deux sites, ou le seul des deux disponible.</li>
       <li><b>Dollars.</b> Beaucoup de prix eBay viennent des États-Unis : ils sont convertis à 1,0695 dollar pour un euro (<a href="https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-de-change-parites-quotidiennes-2026-12-24">Banque de France, 24 décembre 2026</a>), sans TVA ni douane.</li>
       <li><b>Cartes sans prix.</b> Elles sont citées sous les graphiques, sans estimation.</li>
@@ -228,5 +238,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="prices.js?v=1"></script><script src="engine.js?v=8"></script><script src="app.js?v=9"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=1"></script><script src="prices.js?v=2"></script><script src="engine.js?v=9"></script><script src="app.js?v=10"></script>
 </body></html>

@@ -1,6 +1,6 @@
 // node test.mjs
 import assert from 'node:assert/strict';
-import './gpus.js'; import './prices.js'; import './engine.js';
+import './gpus.js'; import './boards.js'; import './prices.js'; import './engine.js';
 const { MODELS, DEFAULT_MODEL, solve, workload, simplex, GIB } = globalThis.LLM, GPUS = globalThis.GPUS, model = DEFAULT_MODEL;
 // Cartes de moins de 400 Go/s : retirées du site, gardées ici car des mesures de la communauté et des cas limites s'appuient dessus.
 const OLD_ROWS = [
@@ -93,6 +93,27 @@ test('prix d’occasion : chaque ligne vise une carte de la liste, avec un prix 
   for (const k of ram) assert(k.price > 0 && k.gib >= 16);
   for (const type of ['DDR4', 'DDR5']) { const p = [16, 32, 64, 128].map(g => ramPrice(type, g).price); p.forEach((x, i) => assert(!i || x > p[i - 1])); }
   assert.equal(ramPrice('DDR3', 16), null); console.log('    ' + all.length + ' cartes avec un prix'); });
+test('cartes mères : ports, second processeur, RAM et prix', () => {
+  const { BOARDS, CPUS, cpuFor, ports, maxRam, slots, fit, upgrade, moreRam } = globalThis.BOARD, P = globalThis.PRICES, B = n => BOARDS.find(b => b.name.includes(n));
+  for (const b of BOARDS) { assert(['DDR4', 'DDR5'].includes(b.ram) && b.max && cpuFor(b), b.name); assert(P.boards[b.name].price > 50, b.name); }
+  for (const [t, l] of [['boards', BOARDS], ['cpus', CPUS]]) for (const n of Object.keys(P[t])) assert(l.some(x => x.name === n), n);
+  assert.equal(ports(B('B550-I'), 1), 1); assert.equal(ports(B('X10DRG'), 1), 2); assert.equal(ports(B('X10DRG'), 2), 4); assert.equal(maxRam(B('X10DRG'), 1), 512);
+  assert.deepEqual(slots(B('X670E'), 1, 1), [[5, 16]]); assert.deepEqual(slots(B('X670E'), 1, 3), [[5, 8], [5, 8], [4, 2]]);
+  const s = { board: B('B550-I').id, cpus: 1, cores: 8, ghz: 3.8, isa: 32, mts: 3200, ch: 2, ram: 32 };
+  assert.deepEqual(fit({ ...s, ram: 999, mts: 6000, ch: 8 }, B('B550-I')), { ...s, ram: 64 });
+  // Même socket et même RAM : seulement la carte mère. AM5 : processeur et DDR5 en plus. Deux sockets : deux processeurs et RAM serveur.
+  const up = (n, c = 1, x = s, from = 'B550-I') => upgrade(x, B(from), B(n), c, P), xeon = P.cpus['Xeon E5-2680 v4'].price;
+  near(up('B550 Tomahawk').price, 115); assert.equal(up('B550 Tomahawk').set.ram, undefined);
+  near(up('X670E').price, P.boards[B('X670E').name].price + P.cpus['Ryzen 7 7700'].price + P.ramPrice('DDR5', 32).price); assert.equal(up('X670E').set.mts, 5600);
+  const dual = up('X10DRG', 2); near(dual.price, P.boards[B('X10DRG').name].price + 2 * xeon + 128 * P.rdimm.DDR4.price); assert.equal(dual.set.ch, 8); assert.equal(dual.set.cores, 28);
+  assert.equal(up('WRX90E'), null); // aucun prix de processeur relevé : pas proposée
+  const x = { ...s, mts: 2400, ch: 4, ram: 64 }, second = up('X10DRG', 2, x, 'X10DRG'); near(second.price, 2 * xeon + 64 * P.rdimm.DDR4.price); assert.equal(second.set.ram, 128);
+  assert(moreRam(s, B('B550-I'), 32, P).text.startsWith('Remplacer')); assert(moreRam(s, B('B550 Tomahawk'), 32, P).text.startsWith('Ajouter')); assert.equal(moreRam(s, B('B550-I'), 64, P), null); });
+test('ports : des ports identiques donnent le calcul habituel, un port lent ne freine que sa carte', () => {
+  for (const g of [[['RTX 5090', 2]], [['RTX 3090', 2], ['RTX 5090', 1]]]) { const n = g.reduce((s, x) => s + x[1], 0), a = cfg(g), f = slots => solve({ ...a, sys: { ...a.sys, slots } });
+    const all = [a.sys.pcieGen, a.sys.pcieLanes]; near(f(Array(n).fill(all)).tps, solve(a).tps);
+    const slow = f([...Array(n - 1).fill(all), [3, 1]]); assert(slow.tps <= solve(a).tps * (1 + 1e-9)); assert(slow.prefill.tps <= solve(a).prefill.tps * (1 + 1e-9));
+    const less = cfg([['RTX 5090', 1]]); assert(slow.tps >= solve(less).tps * (1 - 1e-9)); } });
 test('mesures de la communauté : aucune ne dépasse le plafond (génération sans MTP, puis prompt)', () => {
   const F = 'qwen3.8-flash-next', Q = 'qwen4-35b-a3b', D = 'qwen3.8-27b', M = 'mistral-5-nano', ddr4 = { ram: { gib: 64, mts: 3000, channels: 2 }, sys: { pcieGen: 4, ramReserve: 4 } };
   const gen = [

@@ -7,7 +7,7 @@
  */
 (function (root) {
   const USD = 1.0695; // dollars pour un euro
-  const SOURCES = { pw: 'pcprice.watch', gs: 'GPU Sold', gd: 'GPUDojo', ef: 'EasyFlip', bv: 'BestValueGPU', eb: 'annonces eBay' };
+  const SOURCES = { pw: 'pcprice.watch', gs: 'GPU Sold', gd: 'GPUDojo', ef: 'EasyFlip', bv: 'BestValueGPU', eb: 'annonces eBay', gp: 'GetPCParts', dd: 'DimmDeals' };
   const CARDS = `
 RTX 5090|5900 5990|6000 € v pw
 RTX 5080|1850|1936 $ v pw
@@ -98,23 +98,49 @@ DDR4 64 2 × 32||404 $ v pw
 DDR5 16 2 × 8||202 € v pw
 DDR5 32 2 × 16||447 $ v pw
 DDR5 64 2 × 32|599 650 650|781 $ v pw`;
+  // Cartes mères et processeurs de boards.js, seuls et en état de marche. Plusieurs prix eBay séparés par des virgules : on retient la médiane.
+  const BOARDS = `
+ASUS ROG Strix B550-I Gaming||149.99,198.99,265,270 $ a eb
+MSI MAG B550 Tomahawk|115|
+ASUS ProArt X570-Creator WiFi|250|
+ASUS ROG Strix B650E-I Gaming WiFi|150 200 209 229|
+MSI MAG B650 Tomahawk WiFi||94.71,96.30 $ a eb
+ASUS ProArt X670E-Creator WiFi||335,350 $ a eb
+ASUS Prime TRX40-Pro||340,567 $ a eb
+ASUS Pro WS TRX50-SAGE WiFi||425,449.96,599.99 $ a eb
+ASUS Pro WS WRX90E-SAGE SE||814.95,1067.99,1124.99 $ a eb
+Supermicro H12SSL-i||975.68,1277 $ a eb
+ASRock Rack ROMED8-2T||985,1099,1236 $ a eb
+Huananzhi X99-F8D Plus||140,199.99 $ a eb
+Supermicro X10DRG-Q||201,210.73,227,325,385 $ a eb`;
+  const CPUS = `
+Ryzen 7 5800X|110 160|150 $ a gp
+Ryzen 7 7700||139 $ a gp
+Threadripper 3960X||475,685 $ a eb
+Threadripper 7960X||675,700 $ a eb
+EPYC 7532||225,284.95,425.99 $ a eb
+Xeon E5-2680 v4||15.99,19.50 $ a eb`;
+  // Barrettes serveur (RDIMM ECC) : prix d'un Go.
+  const RDIMM = `
+DDR4||6.25 $ v dd
+DDR5||32.81 $ v dd`;
 
   const median = l => { const s = [...l].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   function parse(text) {
     return text.trim().split('\n').map(row => {
       const [name, lbc, ebay] = row.split('|'), ads = lbc.split(' ').filter(Boolean).map(Number), [v, cur, kind, src] = ebay.split(' ');
-      const l = ads.length ? median(ads) : null, e = v ? +v / (cur === '$' ? USD : 1) : null;
+      const l = ads.length ? median(ads) : null, e = v ? median(v.split(',').map(Number)) / (cur === '$' ? USD : 1) : null;
       return { name, lbc: l, ads: ads.length, ebay: e, sold: kind === 'v', source: SOURCES[src] || '', price: l && e ? (l + e) / 2 : l || e };
     });
   }
-  const cards = Object.fromEntries(parse(CARDS).map(p => [p.name, p]));
+  const table = text => Object.fromEntries(parse(text).map(p => [p.name, p])), cards = table(CARDS);
   const ram = parse(KITS).map(k => { const [type, gib, ...sticks] = k.name.split(' '); return { ...k, type, gib: +gib, sticks: sticks.join(' ') }; });
 
-  /* Prix du lot de kits le moins cher qui atteint exactement cette capacité (multiple de 16 Go), 2 kits au plus : 4 barrettes. */
-  function ramPrice(type, gib) {
-    const kits = ram.filter(k => k.type === type), lots = [...kits.map(k => [k]), ...kits.map(k => [k, k])].filter(l => l.reduce((s, k) => s + k.gib, 0) === gib);
-    const best = lots.map(l => ({ price: l.reduce((s, k) => s + k.price, 0), sticks: l.length > 1 ? `2 kits ${l[0].sticks}` : l[0].sticks })).sort((a, b) => a.price - b.price)[0];
+  /* Prix du lot de kits le moins cher qui atteint exactement cette capacité (multiple de 16 Go), 2 kits au plus, entre least et most barrettes. */
+  function ramPrice(type, gib, most = 4, least = 0) {
+    const kits = ram.filter(k => k.type === type), lots = [...kits.map(k => [k]), ...kits.map(k => [k, k])].filter(l => l.reduce((s, k) => s + k.gib, 0) === gib && 2 * l.length <= most && 2 * l.length >= least);
+    const best = lots.map(l => ({ price: l.reduce((s, k) => s + k.price, 0), count: 2 * l.length, sticks: l.length > 1 ? `2 kits ${l[0].sticks}` : l[0].sticks })).sort((a, b) => a.price - b.price)[0];
     return best || null;
   }
-  root.PRICES = { date: '26 décembre 2026', cards, ram, ramPrice };
+  root.PRICES = { date: '26 décembre 2026', cards, ram, ramPrice, boards: table(BOARDS), cpus: table(CPUS), rdimm: table(RDIMM) };
 })(globalThis);
