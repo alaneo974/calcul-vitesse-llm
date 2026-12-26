@@ -1,8 +1,16 @@
 // node test.mjs
 import assert from 'node:assert/strict';
-import './gpus.js'; import './engine.js';
+import './gpus.js'; import './prices.js'; import './engine.js';
 const { MODELS, DEFAULT_MODEL, solve, workload, simplex, GIB } = globalThis.LLM, GPUS = globalThis.GPUS, model = DEFAULT_MODEL;
-const gpu = n => { const g = GPUS.find(g => g.name === n); assert(g, n); return g; };
+// Cartes de moins de 400 Go/s : retirées du site, gardées ici car des mesures de la communauté et des cas limites s'appuient dessus.
+const OLD_ROWS = [
+  ['RTX 4060', 8, 272, 4, 8, 60.5],
+  ['RTX 3060 12 Go', 12, 336, 4, 16, 51],
+  ['GTX 980', 4, 224.4, 3, 16, 4.98],
+  ['Radeon Pro Duo (Polaris)', 16, 224, 3, 16, 5.73, 2],
+];
+const OLD = Object.fromEntries(OLD_ROWS.map(([name, mem, bw, gen, lanes, calc, chips = 1]) => [name, { id: name, vendor: '', name, mem, bw, gen, lanes, calc, chips, bridge: 0, bridgeName: '' }]));
+const gpu = n => { const g = GPUS.find(g => g.name === n) || OLD[n]; assert(g, n); return g; };
 const sys = { pcieGen: 5, pcieLanes: 16, bridge: true, latPcie: 3, latCards: 33, latBridge: 1.5, latSsd: 50, vramReserve: 0, ramReserve: 0 };
 const cfg = (gpus, o = {}) => ({ model, ctx: 8192, gpus: gpus.map(([n, c]) => ({ gpu: gpu(n), count: c })),
   ram: { gib: 128, mts: 6000, channels: 2 }, ssd: { bw: 14.9, count: 1 }, cpu: { tflops: 2.56 }, mtp: { on: false }, ...o, sys: { ...sys, ...o.sys } });
@@ -78,6 +86,13 @@ test('placement dynamique : SSD seulement si la RAM est pleine, avec les experts
     assert(at.ssd.load / at.ssd.size <= at.ram.load / at.ram.size + 1e-9 && at.ssd.load / at.ssd.size <= at.gpu.load / at.gpu.size + 1e-9, model.id + g + gib);
   }
   console.log('    ' + used + ' cas avec des poids sur le SSD'); assert(used > 10); });
+test('prix d’occasion : chaque ligne vise une carte de la liste, avec un prix plausible', () => {
+  const { cards, ram, ramPrice } = globalThis.PRICES, all = Object.values(cards);
+  for (const p of all) { gpu(p.name); assert(GPUS.some(g => g.name === p.name), p.name); assert(p.price > 50 && p.price < 20000 && (p.lbc || p.ebay), p.name); assert(!p.ebay || p.source, p.name); }
+  near(cards['RTX 3090'].price, (1000 + 1608 / 1.0695) / 2); near(cards['RTX 4070 (GDDR6)'].price, 535);
+  for (const k of ram) assert(k.price > 0 && k.gib >= 16);
+  for (const type of ['DDR4', 'DDR5']) { const p = [16, 32, 64, 128].map(g => ramPrice(type, g).price); p.forEach((x, i) => assert(!i || x > p[i - 1])); }
+  assert.equal(ramPrice('DDR3', 16), null); console.log('    ' + all.length + ' cartes avec un prix'); });
 test('mesures de la communauté : aucune ne dépasse le plafond (génération sans MTP, puis prompt)', () => {
   const F = 'qwen3.8-flash-next', Q = 'qwen4-35b-a3b', D = 'qwen3.8-27b', M = 'mistral-5-nano', ddr4 = { ram: { gib: 64, mts: 3000, channels: 2 }, sys: { pcieGen: 4, ramReserve: 4 } };
   const gen = [
@@ -100,7 +115,7 @@ test('solveur : pas de vitesse aberrante due aux arrondis (W6800, MTP, peu de RA
     for (const m of Object.values(r.byMode)) assert(m.memTime >= Math.max(...m.alloc.map(a => a.time)) * (1 - 1e-6), m.mode); } });
 test('données GPU valides et sans doublon', () => {
   assert.equal(new Set(GPUS.map(g => g.id)).size, GPUS.length);
-  for (const g of GPUS) assert(g.mem > 0 && g.bw > 0 && g.gen >= 2 && g.lanes >= 4 && g.calc > 0.5 && g.calc < 600 && g.chips >= 1, g.name);
+  for (const g of GPUS) assert(g.mem > 0 && g.bw > 0 && g.gen >= 2 && g.lanes >= 4 && g.calc > 0.5 && g.bw >= 400 && g.calc < 600 && g.chips >= 1, g.name);
   console.log('    ' + GPUS.length + ' cartes');
 });
 test('1 carte où tout tient : octets lus / bande passante (calcul à la main)', () => {
@@ -157,7 +172,7 @@ test('placement : tout est stocké une fois, aucune capacité dépassée', () =>
 test('1000 configurations au hasard : les placements respectent toutes les contraintes', () => {
   let seed = 5, n = 0; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, any = a => a[Math.floor(rnd() * a.length)];
   while (n < 1000) {
-    const m = any(MODELS), r = solve({ ...cfg([]), model: m, ctx: Math.min(m.maxCtx, 1024 * Math.ceil(2 ** (rnd() * 10))), gpus: Array.from({ length: Math.floor(rnd() * 3) }, () => ({ gpu: any(GPUS), count: 1 + Math.floor(rnd() * 3) })),
+    const m = any(MODELS), r = solve({ ...cfg([]), model: m, ctx: Math.min(m.maxCtx, 1024 * Math.ceil(2 ** (rnd() * 10))), gpus: Array.from({ length: Math.floor(rnd() * 3) }, () => ({ gpu: any([...GPUS, ...Object.values(OLD)]), count: 1 + Math.floor(rnd() * 3) })),
       ram: { gib: any([0, 16, 64, 256]), mts: 5600, channels: any([2, 8]) }, ssd: { bw: any([0, 7.4]), count: 1 }, sys: { ...sys, latCards: any([0, 33, 200]) } });
     n++; if (!r.ok) continue;
     for (const x of Object.values(r.byMode)) {

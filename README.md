@@ -5,7 +5,9 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 **Page : https://alaneo974.github.io/calcul-vitesse-llm/**
 
 - 4 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano
-- 259 cartes NVIDIA et AMD à refroidissement actif, multi-GPU et ponts compris
+- 101 cartes PCIe NVIDIA et AMD à refroidissement actif, d’au moins 400 Go/s, multi-GPU et ponts compris
+- Prix d’occasion (Leboncoin, eBay) des cartes et de la RAM : un graphique vitesse / prix par quantité de VRAM
+- Meilleur achat pour gagner en vitesse selon le budget
 - Répartition des poids entre VRAM, RAM et SSD
 - Décodage spéculatif en option : tête MTP, DFlash 2 ou les deux (le plus rapide est utilisé), selon le type de texte
 - Comparaison de deux configurations
@@ -21,4 +23,5 @@ Un optimiseur linéaire cherche la répartition la plus rapide. C’est un plafo
 - `index.html`, `app.js` : la page
 - `engine.js` : le calcul
 - `gpus.js` : les cartes
+- `prices.js` : les prix d’occasion
 - `test.mjs` : les tests (`node test.mjs`)
