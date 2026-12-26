@@ -221,6 +221,24 @@ test('prompt : ajouter des cartes ne ralentit pas un processeur AMX puissant', (
 test('MTP : acceptation 0 % ralentit, 100 % accélère', () => {
   const f = mtp => solve(cfg([['RTX PRO 6000 Blackwell', 1]], { mtp })).tps;
   assert(f({ on: true, n: 3, accept: 0 }) < f({ on: false })); assert(f({ on: true, n: 3, accept: 1 }) > f({ on: false })); });
+test('brouillon en bloc : une passe du brouillon, une du modèle (à la main)', () => {
+  const model = pick('qwen3.8-27b', 'UD-Q4_K_XL'), q = LLM.chance([4.10, 7]), n = 7;
+  let len = 1; for (let i = 1; i <= n; i++) len += q ** i; near(len, 4.10, 1e-6);
+  const r = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model, mtp: { on: true, block: true, n, accept: q } }));
+  const read = 15.539296 + 1.042944 + 8 * 2 * 0.0755 + 8192 * 32768 / 1e9 + 1.143 + 2.543 / 2 * 2.25 / 8;
+  near(r.tps, 4.10 * 1792 / read, 2e-3); console.log('    ' + r.tps.toFixed(1) + ' tok/s'); });
+test('le brouillon retenu est le plus rapide de tous les choix possibles', () => {
+  for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const g of [[], [['RTX 4060', 1]], [['RTX 5090', 1]], [['RX 6800', 2]]]) for (const text of Object.keys(LLM.TEXTS)) {
+    const c = cfg(g, { model }), r = solve({ ...c, text }); assert(r.ok && r.tps >= r.plain);
+    if (text === 'code') for (const block of [false, true]) for (let n = 1; n <= (block ? 15 : 7); n++)
+      assert(solve({ ...c, mtp: { on: true, block, n, accept: LLM.chance(model.accept[text][block ? 'block' : 'mtp']) } }).tps <= r.tps * 1.005, `${model.id} ${block} ${n}`); } });
+test('Basalt sur RTX 5090 : le plafond est au-dessus de ses mesures, avec et sans brouillon', () => {
+  const o = { ctx: 4096, ram: { gib: 96, mts: 6000, channels: 2 }, sys: { vramReserve: 0.5, ramReserve: 4 } };
+  // Fiches de jesdga sur Hugging Face, et notes de la version 0.11.0 pour Mistral 5 Nano. Son JSON (1 700) dépasse le calcul : voir « Limite connue ».
+  for (const [f, q, off, chat, json] of [['qwen3.8-27b', 'UD-Q4_K_XL', 90, 262, 776], ['qwen4-35b-a3b', 'UD-Q4_K_XL', 313, 529, 1060], ['mistral-5-nano', 'UD-Q4_K_XL', 204, 377, 0]]) {
+    const r = t => solve(cfg([['RTX 5090', 1]], { ...o, model: pick(f, q), text: t })), c = r('chat'), j = r('json');
+    console.log('    ' + f.padEnd(16) + `sans ${off} / ${c.plain.toFixed(0)}, conversation ${chat} / ${c.tps.toFixed(0)}, JSON ${json || '-'} / ${j.tps.toFixed(0)}`);
+    assert(off < c.plain && chat < c.tps && json < j.tps, f); } });
 console.log('\nExemples (tok/s) et temps du classement complet :');
 for (const c of [[['RTX 5090', 1]], [['RTX 3090', 1]], [['RTX 3090', 2]], [['RTX 3090', 4]], [['RX 7900 XTX', 1]], [['RTX 4060', 1]], [['GTX 1080 Ti', 1]], [['GTX 980', 2]], [], [['RTX 5090', 4]]]) {
   const r = solve(cfg(c)); console.log('  ' + c.map(([n, q]) => q + 'x ' + n).join('+'), r.tps.toFixed(1), 'prompt ' + r.prefill.tps.toFixed(0) + ' (' + r.prefill.limit + ')', r.best.mode, 'k=' + r.best.k, 'lien ' + (r.best.linkTime * 1e3).toFixed(2) + 'ms'); }
