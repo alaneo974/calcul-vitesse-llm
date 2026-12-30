@@ -199,6 +199,8 @@ test('placement : tout est stocké une fois, aucune capacité dépassée', () =>
       near(m.alloc.reduce((s, a) => s + a.stored, 0), r.total);
       for (const a of m.alloc) assert(a.stored <= a.dev.cap + 1e-6);
     } } });
+// Part des couches où au moins un expert n'est pas en VRAM : les seules où la carte et le reste travaillent en même temps.
+const busy = (m, x) => { const s = x.alloc.filter(a => a.dev.kind !== 'gpu').reduce((q, a) => q + a.parts.find(p => p.id === 'experts').load, 0); return s > 1e-6 ? 1 - (1 - Math.min(1, s)) ** m.expertsUsed : 0; };
 test('1000 configurations au hasard : les placements respectent toutes les contraintes', () => {
   let seed = 5, n = 0; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, any = a => a[Math.floor(rnd() * a.length)];
   while (n < 1000) {
@@ -212,7 +214,7 @@ test('1000 configurations au hasard : les placements respectent toutes les contr
       const gp = x.mode === 'gpuparallel', sum = v => v.reduce((p, q) => p + q, 0);
       const times = (gpu, ex) => x.alloc.filter(a => (a.dev.kind === 'gpu') === gpu).map(a => sum(a.parts.filter(p => (p.id === 'experts') === ex).map(p => p.time)) / (gpu ? (gp ? a.dev.n : a.dev.unit) : 1));
       const cards = ex => (gp ? Math.max(0, ...times(true, ex)) : sum(times(true, ex))), host = ex => sum(times(false, ex));
-      near(x.memTime, cards(false) + host(false) + (x.overlap ? Math.max(cards(true), host(true)) : cards(true) + host(true)), 1e-6); } } });
+      near(x.memTime, cards(false) + host(false) + (x.overlap ? Math.max(cards(true), (1 - busy(m, x)) * cards(true) + host(true)) : cards(true) + host(true)), 1e-6); } } });
 test('optimalité : aucun placement aléatoire valide ne bat le simplexe', () => {
   let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647; let checked = 0;
   for (let k = 0; k < 300; k++) {
@@ -244,9 +246,21 @@ test('carte et RAM en même temps pour les experts : seulement si c’est plus r
     seen[r.best.overlap ? 'oui' : 'non']++; }
   console.log('    ' + JSON.stringify(seen)); assert(seen.oui > 5 && seen.non > 5);
   // À la main : l'attention, puis le plus long entre les experts de la carte et ceux de la RAM.
-  const x = solve(cfg([['RTX 5090', 1]], { ...noSsd, model: pick('mistral-5-nano', 'UD-Q4_K_XL') })).byMode['pipeline+ram'];
+  const nano = pick('mistral-5-nano', 'UD-Q4_K_XL'), x = solve(cfg([['RTX 5090', 1]], { ...noSsd, model: nano })).byMode['pipeline+ram'];
   const [card, ram] = ['gpu', 'ram'].map(k => x.alloc.find(a => a.dev.kind === k)), e = a => a.parts.find(p => p.id === 'experts').time;
-  near(x.memTime, card.time - e(card) + ram.time - e(ram) + Math.max(e(card), e(ram)), 1e-6); });
+  near(x.memTime, card.time - e(card) + ram.time - e(ram) + Math.max(e(card), (1 - busy(nano, x)) * e(card) + e(ram)), 1e-6); });
+test('SSD : débit réel, lecture puis calcul, une attente par couche où un expert manque (à la main)', () => {
+  const m = { ...pick('mistral-5-nano', 'UD-Q4_K_XL'), hot: [[1, 1]] }, o = { ...noRam, model: m }, b = solve(cfg([['RTX 3090', 1]], o)).byMode.pipeline, ssd = b.alloc.find(a => a.dev.kind === 'ssd'), e = ssd.parts.find(p => p.id === 'experts');
+  const read = e.load * m.expertsSize * 10 / 512, calc = Math.max(read / 96, Math.min(e.load * m.flops.experts / 2.56e12, Math.max(read / 31.504, e.load * m.flops.experts / (gpu('RTX 3090').calc * 1e12))));
+  assert(e.load > 0.3 && read > 0.3); near(e.time + b.ssdLat, read / (14.9 * 0.8) + calc + 28 * (1 - (1 - e.load) ** 10) * 50e-6, 1e-3);
+  // Relevé d'un utilisateur avec 2 RX 6800 sans RAM (modèle non précisé) : environ 2 tokens/s. Un logiciel sans cache d'experts ne peut pas dépasser le second chiffre.
+  for (const [f, q] of [['qwen3.8-flash-next', 'UD-IQ4_XS'], ['mistral-5-nano', 'UD-Q4_K_XL']]) { const model = pick(f, q), r = x => solve(cfg([['RX 6800', 2]], { ...noRam, model: x })).tps, a = r(model), c = r({ ...model, hot: [[1, 1]] });
+    console.log('    2x RX 6800 sans RAM, ' + f + ' : ' + a.toFixed(1) + ', sans cache d’experts ' + c.toFixed(1)); assert(c < a && c > 2); } });
+test('SSD : le plafond reste au-dessus de SGLang (Flash-Next en FP8, RTX 5070 Ti, 36 Gio de RAM et SSD PCIe 5.0 : 14,9 tokens/s)', () => {
+  // FP8 : un octet par poids, soit la moitié des opérations comptées. 10 experts sur 512 en VRAM : le reste de la carte est réservé.
+  const base = pick('qwen3.8-flash-next', 'UD-IQ4_XS'), f = base.flops, model = { ...base, dense: f.dense / 2e9, output: f.output / 2e9, expertsSize: f.experts / 2e9 * 51.2 };
+  const used = model.dense + model.output + model.expertsSize * 10 / 512 + 2 * model.state + 4096 * (12288 + 384) / 1e9, r = solve(cfg([['RTX 5070 Ti', 1]], { model, ctx: 4096, ram: { gib: 36, mts: 6000, channels: 2 }, sys: { vramReserve: 16 - used / GIB } }));
+  console.log('    14.9 / ' + r.tps.toFixed(1)); assert(r.tps > 14.9); });
 test('plus de VRAM ne ralentit jamais, et accélère toujours quand la carte et la RAM travaillent l’un après l’autre', () => {
   for (const model of MODELS) for (const gib of [16, 128]) { let p = 0; const line = [];
     for (const mem of [8, 12, 16, 24, 32, 48, 64, 96]) {
