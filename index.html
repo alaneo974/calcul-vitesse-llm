@@ -145,7 +145,7 @@ a{color:var(--accent)}
         <div><label for="lb">Latence du pont (µs)</label><input type="number" id="lb" min="0" step="0.5"></div>
         <div><label for="ls">Latence SSD (µs)</label><input type="number" id="ls" min="0" step="5"></div>
       </div>
-      <p class="hint">Les latences sont des ordres de grandeur. Mettez-les à 0 pour ne garder que la bande passante.</p>
+      <p class="hint">Le calcul garde 80 % du débit annoncé du SSD. Les latences sont des ordres de grandeur. Mettez-les à 0 pour ne garder que la bande passante.</p>
     </details>
   </details></div>
   </section>
@@ -178,8 +178,9 @@ a{color:var(--accent)}
   <section class="card list"><div><details id="helpBox"><summary>Comment c’est calculé</summary>
     <details class="more"><summary>Le principe</summary><ul>
       <li><b>Principe.</b> Pour écrire un token, il faut lire en mémoire tous les poids utiles. Pour chaque composant : <b>temps = octets lus ÷ bande passante</b> (ou le temps de calcul, s’il est plus long). C’est le <a href="https://learn.arm.com/learning-paths/cross-platform/llm-decode-roofline/how-decode-uses-memory/">modèle « roofline »</a>.</li>
-      <li><b>Selon la répartition des poids.</b> La carte, la RAM et le SSD travaillent en général l’un après l’autre, car chaque couche attend la précédente. Les temps s’additionnent : Go lus en VRAM ÷ débit VRAM + Go lus en RAM ÷ débit RAM + Go lus sur SSD ÷ débit SSD, plus les échanges. Vitesse = 1 ÷ temps total. Quelques Go lus en RAM pèsent donc bien plus lourd qu’en VRAM.</li>
-      <li><b>Carte et RAM en même temps.</b> Dans une couche à experts, le processeur peut lire ses experts en RAM pendant que la carte lit les siens : seul le plus lent compte. Le calcul n’utilise cette méthode que si elle est plus rapide. L’attention, elle, reste faite avant.</li>
+      <li><b>Selon la répartition des poids.</b> La carte, la RAM et le SSD travaillent en général l’un après l’autre, car chaque couche attend la précédente. Les temps s’additionnent : Go lus en VRAM ÷ débit VRAM + Go lus en RAM ÷ débit RAM + Go lus sur SSD ÷ débit réel du SSD, plus les échanges. Vitesse = 1 ÷ temps total. Quelques Go lus en RAM pèsent donc bien plus lourd qu’en VRAM.</li>
+      <li><b>Carte et RAM en même temps.</b> Dans une couche à experts, le processeur peut lire ses experts en RAM pendant que la carte lit les siens : seul le plus lent compte. Cela ne vaut que dans les couches où un expert manque en VRAM : ailleurs, la carte travaille seule et rien ne se rattrape. Le calcul n’utilise cette méthode que si elle est plus rapide. L’attention, elle, reste faite avant.</li>
+      <li><b>SSD.</b> Le calcul garde 80 % du débit annoncé. C’est la meilleure des deux mesures trouvées : <a href="https://github.com/ggml-org/llama.cpp/discussions/23324">2,8 Go/s pendant la génération</a> sur un SSD PCIe 3.0, et <a href="https://www.lmsys.org/blog/2026-12-02-paged-experts">environ 11 Go/s</a> sur un SSD PCIe 5.0. Un expert doit être arrivé en RAM avant de servir : sa lecture et son calcul s’additionnent, avec une attente dans chaque couche où il en manque un. Un logiciel qui lit le fichier par « mmap » est bien plus lent : 0,38 Go/s dans la première mesure.</li>
       <li><b>Puissance de calcul.</b> Chaque opération dure le plus long des deux : lire les poids ou calculer avec. Il faut environ 7 à 14 milliards d’opérations par token pour les modèles à experts, et plus de 50 pour le modèle dense. La puissance d’une carte est son pic FP16, unités matricielles comprises.</li>
       <li><b>Lecture du prompt.</b> Les tokens du prompt sont traités ensemble : les poids sont lus une seule fois et le calcul devient le frein. Le chiffre suppose que tous les composants travaillent en même temps ; il est surtout optimiste pour les prompts courts.</li>
     </ul></details>
@@ -240,5 +241,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=2"></script><script src="prices.js?v=3"></script><script src="engine.js?v=10"></script><script src="app.js?v=13"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=2"></script><script src="prices.js?v=3"></script><script src="engine.js?v=11"></script><script src="app.js?v=13"></script>
 </body></html>

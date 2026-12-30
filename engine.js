@@ -239,6 +239,10 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     return { items: items.filter(i => i.size > 0), tokens: n ? kept(mtp.accept, n) : 1 };
   }
 
+  /* Part du débit annoncé d'un SSD qu'on obtient en lisant des poids. Mesures : 2,8 Go/s pendant la génération sur un SSD PCIe 3.0
+   * (llama.cpp, discussion 23324), soit 80 % de 3,5 ; environ 11 Go/s sur un SSD PCIe 5.0 (SGLang, Paged Experts), soit 74 % de 14,9.
+   * On garde la meilleure des deux, car le calcul reste un plafond. */
+  const SSD_REAL = 0.8;
   const CORE = ['dense', 'output', 'state'];  // sert à toutes les couches
   // slot : le port de la carte mère [génération, lignes] ; sans lui, tous les ports sont pareils (pcieGen, pcieLanes).
   const linkBw = (gpu, sys, slot) => {
@@ -256,7 +260,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     const { items, tokens } = workload(model, ctx, config.mtp);
     const ramBw = config.ram.mts * 8 * config.ram.channels / 1000;
     const ramCap = Math.max(0, config.ram.gib - sys.ramReserve) * GIB;
-    const ssdBw = config.ssd.bw * config.ssd.count;
+    const ssdBw = config.ssd.bw * config.ssd.count * SSD_REAL;
     const cpu = config.cpu.tflops * 1e12;
 
     // La carte la plus rapide prend le port le plus rapide. links : débit PCIe de chaque puce.
@@ -296,15 +300,24 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
         if (useSsd) devs.push({ kind: 'ssd', n: 1, label: 'SSD', cap: Infinity, bw: ssdBw, unit: 1 });
         if (!devs.length) continue;
         if (devs.reduce((s, d) => s + d.cap, 0) < total) continue;
-        const attempt = price => {
-          const r = place(items, devs, mode, used, useSsd, k < 2 || pair || mode === 'gpuparallel', overlap, price);
+        const attempt = (price, busy = 1) => {
+          const r = place(items, devs, mode, used, useSsd, k < 2 || pair || mode === 'gpuparallel', overlap, price, busy);
           if (r) results.push({ ...finish(r, devs, mode, k, used), overlap });
           return r && missedShare(r.alloc);
         };
         const missed = attempt(0);
         // Équilibrer carte et RAM envoie plus d'experts en RAM, donc plus d'allers-retours PCIe : on recommence en les faisant payer,
         // au prix du premier expert manquant puis au prix constaté, et la meilleure des trois répartitions reste.
-        if (overlap && missed > 1e-6) { attempt(tripPrice(0, used)); attempt(tripPrice(missed, used)); }
+        // busy : part des couches où un expert manque, donc où les deux peuvent travailler en même temps.
+        // On repart à chaque fois de la répartition trouvée, jusqu'à ce qu'elle ne bouge plus.
+        if (overlap && missed > 1e-6) {
+          attempt(tripPrice(0, used));
+          for (const paid of [false, true]) for (let i = 0, m = missed; i < 6 && m > 1e-6; i++) {
+            const next = attempt(paid ? tripPrice(m, used) : 0, layersWith(m) / model.moeLayers);
+            if (next === null || Math.abs(next - m) < 1e-9) break;
+            m = next;
+          }
+        }
       }
     }
     if (!results.length) return { ok: false, total, tokens, items, ramBw, ssdBw };
@@ -318,8 +331,9 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     return { ok: true, best, byMode, multi, prefill: prefill(best, chips.slice(0, best.k)), total, items, tokens, ramBw, ssdBw, tps: tokens / best.time };
 
     /* La carte, la RAM et le SSD travaillent l'un après l'autre : chaque couche attend la précédente, et les temps de lecture
-     * s'additionnent. Seule exception (overlap) : dans une couche, le processeur peut lire ses experts en RAM pendant que la carte
-     * lit les siens. Les deux façons sont essayées. Celle-ci n'est pas toujours la meilleure : la carte, occupée, ne peut plus
+     * s'additionnent. Seule exception (overlap) : dans une couche, le processeur peut lire ses experts en RAM ou sur SSD pendant que
+     * la carte lit les siens. On ne connaît les experts d'une couche qu'une fois la précédente finie : rien ne se rattrape d'une couche
+     * à l'autre, et une couche sans expert manquant ne fait rien gagner (voir finish). Les deux façons sont essayées. Celle-ci n'est pas toujours la meilleure : la carte, occupée, ne peut plus
      * calculer à la place d'un processeur lent.
      * Seules les cartes peuvent se partager une couche (gpuparallel), au prix de deux échanges par couche (latCards sans pont) :
      * rentable seulement si les couches sont assez longues à lire. Toutes les façons sont essayées, la plus rapide gagne. */
@@ -373,6 +387,12 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       return alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
     }
 
+    /* Nombre moyen de couches où sert au moins un expert d'un groupe qui reçoit cette part des lectures. */
+    function layersWith(share) {
+      const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1;
+      return share > 1e-6 ? model.moeLayers * (1 - Math.pow(1 - Math.min(1, share), model.expertsUsed * batch)) : 0;
+    }
+
     /* Temps d'échange PCIe (ms) ajouté par unité de lectures d'experts hors VRAM, quand cette part vaut `missed` (dérivée de finish). */
     function tripPrice(missed, used) {
       const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1, reads = model.expertsUsed * batch;
@@ -381,7 +401,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     }
 
     /* Place chaque bloc (fractionnable) pour minimiser le temps de lecture. */
-    function place(blocks, devs, mode, used, useSsd, free, overlap, price) {
+    function place(blocks, devs, mode, used, useSsd, free, overlap, price, busyLayers) {
       const items = blocks.flatMap(b => b.id === 'experts' ? b.tranches.map(x => ({ ...b, ...x })) : [b]);
       const I = items.length, D = devs.length;
       const parallel = devs.map(d => d.kind === 'gpu' && mode === 'gpuparallel');
@@ -404,6 +424,13 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       const rawT = (i, d) => { // ms
         const read = d.kind === 'ssd' && i.readSsd ? i.readSsd : i.read;
         if (d.kind === 'gpu') return Math.max(read / d.bw, i.flops / (d.gpu.calc * 1e12)) * 1000;
+        // Un expert du SSD doit être arrivé en RAM avant de servir : sa lecture, puis son calcul. Les autres poids, connus d'avance, se lisent au fil du calcul.
+        if (d.kind === 'ssd' && i.id === 'experts') {
+          const ram = ramBw > 0 ? read / ramBw : 0;
+          let use = Math.max(ram, i.flops / cpu);
+          if (used.length && !overlap) for (const g of teams) use = Math.min(use, Math.max(ram, read / g.pcie, i.flops / g.calc));
+          return (Math.max(read / d.bw, ram) + use) * 1000;
+        }
         let s = Math.max(read / d.bw, d.kind === 'ssd' ? viaRam(i) : 0, i.flops / cpu);
         // Processeur trop lent : le moteur peut envoyer les poids aux cartes par le PCIe, si elles sont libres.
         if (used.length && !(overlap && i.id === 'experts')) for (const g of teams) s = Math.min(s, Math.max(read / Math.min(d.bw, g.pcie), i.flops / g.calc));
@@ -431,11 +458,16 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
         } else items.forEach((it, i) => { if (!overlap || phase(it) === 0) c[i * D + j] = t(it, d) / d.unit; });
       });
       // Experts en même temps : la phase dure le plus long entre les cartes et le reste (RAM, puis SSD).
-      if (overlap) for (const gpu of [true, false]) {
-        const a = new Array(N).fill(0);
-        devs.forEach((d, j) => { if ((d.kind === 'gpu') === gpu && !parallel[j]) items.forEach((it, i) => { if (phase(it) === 1) a[i * D + j] = t(it, d) / d.unit; }); });
-        a[tv + 1] = -1;
-        rows.push({ a, b: 0 });
+      // Dans les couches où rien ne manque (1 - busyLayers), les cartes travaillent seules : leur temps s'ajoute à celui du reste.
+      if (overlap) {
+        const row = (cards, host, some = () => true) => {
+          const a = new Array(N).fill(0);
+          devs.forEach((d, j) => { const w = d.kind !== 'gpu' ? host : some(j) ? cards : 0; if (w) items.forEach((it, i) => { if (phase(it) === 1) a[i * D + j] = w * t(it, d) / (parallel[j] ? d.n : d.unit); }); });
+          a[tv + 1] = -1;
+          rows.push({ a, b: 0 });
+        };
+        if (!anyPar) row(1, 0);
+        for (const j of anyPar ? devs.flatMap((d, j) => (parallel[j] ? [j] : [])) : [-1]) row(1 - busyLayers, 1, x => j < 0 || x === j);
       }
       const limit = (id, off, b) => { // part du bloc `id` autorisée sur les composants `off`
         items.forEach((it, i) => {
@@ -474,7 +506,8 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
         return { dev: d, parts, stored: parts.reduce((q, p) => q + p.size, 0), read, time };
       });
       const saved = settle(alloc, blocks.find(b => b.id === 'table'), chips.slice(used.length));
-      return { alloc, memTime: (s.value - fake) / 1000 - saved, phases: shared ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
+      const j = devs.findIndex(d => d.kind === 'ssd'), ssdWaits = j < 0 ? 0 : items.reduce((q, it, i) => q + (it.id === 'experts' ? waits(it) * s.x[i * D + j] : 0), 0);
+      return { alloc, ssdWaits, overlap, busyLayers, memTime: (s.value - fake) / 1000 - saved, phases: shared ? [s.x[tv] / 1000, s.x[tv + 1] / 1000] : null };
     }
 
     /* Table n-gram : elle prend la place restée libre, en VRAM puis en RAM, une fois le reste logé. Ses lectures
@@ -516,7 +549,15 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       const syncs = model.layers + model.ffnLayers + 2 * drafts;
       // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
       const missed = missedShare(r.alloc);
-      const missLayers = missed > 1e-6 ? model.moeLayers * (1 - Math.pow(1 - Math.min(1, missed), model.expertsUsed * batch)) : 0;
+      const missLayers = layersWith(missed);
+      let memTime = r.memTime;
+      if (r.overlap) {
+        // Les cartes ne gagnent du temps que dans les couches où un expert manque ; dans les autres, elles travaillent seules.
+        const lent = gpu => r.alloc.filter(a => (a.dev.kind === 'gpu') === gpu).map(a => (a.parts.find(p => p.id === 'experts')?.time || 0) / (gpu ? (mode === 'gpuparallel' ? a.dev.n : a.dev.unit) : 1));
+        const sum = v => v.reduce((s, x) => s + x, 0), cards = mode === 'gpuparallel' ? Math.max(0, ...lent(true)) : sum(lent(true)), host = sum(lent(false));
+        const lasts = q => Math.max(cards, (1 - q) * cards + host);
+        memTime += lasts(missLayers / model.moeLayers) - lasts(r.busyLayers);
+      }
       // Allers-retours carte-processeur : les couches où il manque un expert, et celles dont le cache KV est hors VRAM.
       const ctxOut = r.alloc.filter(a => a.dev.kind !== 'gpu').reduce((s, a) => s + (a.parts.find(p => p.id === 'ctx')?.load || 0), 0);
       const trips = Math.max(1, missLayers + model.attnLayers * ctxOut);
@@ -533,10 +574,13 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       if (k && hostWeights > 1e-6) linkTime += 2 * trips * cost(host, model.syncBytes);
       let ssdLat = 0;
       if (part('ssd') > 1e-6) {
+        // Une attente par couche où un expert manque sur le SSD : l'optimiseur n'en compte qu'une approximation linéaire.
+        const onSsd = r.alloc.filter(a => a.dev.kind === 'ssd').reduce((s, a) => s + (a.parts.find(p => p.id === 'experts')?.load || 0), 0);
+        ssdLat += Math.max(0, layersWith(onSsd) - r.ssdWaits) * sys.latSsd * us;
         // Table n-gram : lue pendant les 2 premières couches, car elle ne sert qu'à la suivante.
-        if (part('ssd', 'table') > 1e-6) ssdLat += Math.max(0, sys.latSsd * us - r.memTime * 2 / model.layers);
+        if (part('ssd', 'table') > 1e-6) ssdLat += Math.max(0, sys.latSsd * us - memTime * 2 / model.layers);
       }
-      return { ...r, mode, k, link: k > 1 ? link : null, linkTime, ssdLat, time: r.memTime + linkTime + ssdLat };
+      return { ...r, memTime, mode, k, link: k > 1 ? link : null, linkTime, ssdLat, time: memTime + linkTime + ssdLat };
     }
   }
 
@@ -580,5 +624,5 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     return { ok: true, base, ctx: lo * CTX_STEP, at: best, fixed, reason: next.ok ? 'drop' : 'memory' };
   }
 
-  root.LLM = { TEXTS, chance, MODELS, DEFAULT_MODEL, SHORT_CTX, DROP, contextWindow, solve, workload, simplex, linkBw, GIB, PCIE_LANE };
+  root.LLM = { SSD_REAL, TEXTS, chance, MODELS, DEFAULT_MODEL, SHORT_CTX, DROP, contextWindow, solve, workload, simplex, linkBw, GIB, PCIE_LANE };
 })(globalThis);
