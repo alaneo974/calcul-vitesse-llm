@@ -117,14 +117,19 @@
     })));
   const DEFAULT_MODEL = MODELS[2]; // Qwen3.8-Flash-Next UD-IQ4_XS
 
-  /* Vitesse réaliste [basse, haute] : le maximum x la part mesurée, avec ou sans brouillon selon ce que le calcul a retenu.
-   * null hors du cadre des mesures (type de texte non mesuré, autre quantification, pas de carte, poids en RAM ou sur SSD).
-   * La table n-gram, à peine lue, peut être ailleurs. */
+  /* Vitesse réaliste [basse, haute] : le maximum x la part atteinte, avec ou sans brouillon selon ce que le calcul a retenu.
+   * measured : la part vient de mesures de ce modèle et de ce type de texte, en 4 bits, poids en VRAM (la table n-gram,
+   * à peine lue, peut être ailleurs). Sinon c'est une estimation : de la plus basse à la plus haute part mesurée. */
+  const span = list => [Math.min(...list), Math.max(...list)];
+  const ALL_PLAIN = span(FAMILIES.flatMap(f => f.real || []));
+  const ALL_DRAFT = span(FAMILIES.flatMap(f => Object.values(f.realDraft || {}).flat()));
   function realistic(model, r, text) {
-    const share = r.ok && (r.draft ? model.realDraft?.[text] : model.real);
-    if (!share || model.bits !== 4 || !r.best.k) return null;
-    const spill = r.best.alloc.some(a => a.dev.kind !== 'gpu' && a.parts.some(p => p.id !== 'table' && p.size > 1e-3));
-    return spill ? null : { share, speed: share.map(x => x * r.tps) };
+    if (!r.ok) return null;
+    const own = r.draft ? model.realDraft?.[text] : model.real;
+    const measured = !!own && model.bits === 4 && !!r.best.k
+      && !r.best.alloc.some(a => a.dev.kind !== 'gpu' && a.parts.some(p => p.id !== 'table' && p.size > 1e-3));
+    const share = measured ? own : r.draft ? ALL_DRAFT : ALL_PLAIN;
+    return { share, measured, speed: share.map(x => x * r.tps) };
   }
 
   /* ---- Simplexe dense à deux phases : min c.x, A x (<=|=) b, x >= 0, b >= 0 ----

@@ -27,7 +27,7 @@ Pour les modèles mesurés, la page donne aussi une vitesse réaliste : la part 
 | Qwen3.8-27B | 63 % | | 62 % |
 | Mistral 5 Nano | 77 % | | |
 
-Une case vide, et Qwen3.8-Flash-Next, n’ont pas de mesure : rien n’est affiché.
+Sans brouillon : 50 à 85 %. Tous les autres cas (case vide, Qwen3.8-Flash-Next, 3 bits, RAM ou SSD, processeur seul) sont une estimation, de la plus basse à la plus haute part mesurée : 32 à 77 % avec brouillon, 50 à 85 % sans.
 
 ## Fichiers
 
