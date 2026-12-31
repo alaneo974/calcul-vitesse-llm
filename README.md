@@ -10,7 +10,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 - Cartes mères : ports PCIe, second processeur nécessaire ou non, RAM maximale, DDR4 ou DDR5
 - Meilleur achat pour gagner en vitesse selon le budget, carte mère, processeurs et RAM compris si les ports manquent
 - Répartition des poids entre VRAM, RAM et SSD
-- Décodage spéculatif en option : tête MTP, DFlash 2 ou les deux (le plus rapide est utilisé), selon le type de texte
+- Décodage spéculatif toujours calculé : tête MTP ou DFlash 2 (le plus rapide est utilisé), selon le type de texte
 - Comparaison de deux configurations
 
 ## Principe
@@ -19,7 +19,15 @@ Pour chaque composant : `temps = max(octets lus ÷ bande passante, opérations �
 Les temps de la VRAM, de la RAM et du SSD s’additionnent, selon les poids rangés dans chacun. Les cartes entre elles, et la carte avec la RAM pour les experts, peuvent travailler en même temps si c’est plus rapide, couche par couche. Le SSD compte pour 80 % de son débit annoncé, d’après des mesures. On ajoute les échanges entre composants.
 Un optimiseur linéaire cherche la répartition la plus rapide. C’est un plafond, pas une prévision.
 
-Pour les modèles mesurés, la page donne aussi une vitesse réaliste sans brouillon : la part du maximum atteinte par de vrais moteurs, en 4 bits, poids en VRAM. Qwen4-35B-A3B : 50 à 56 % (deux moteurs). Qwen3.8-27B : 85 %. Mistral 5 Nano : 69 % (un moteur). Qwen3.8-Flash-Next : pas de mesure.
+Pour les modèles mesurés, la page donne aussi une vitesse réaliste : la part du maximum atteinte par de vrais moteurs, en 4 bits, poids en VRAM.
+
+| Avec brouillon | Conversation | Code | JSON |
+|---|---|---|---|
+| Qwen4-35B-A3B | 51 à 64 % | 32 % | 38 % |
+| Qwen3.8-27B | 63 % | | 62 % |
+| Mistral 5 Nano | 77 % | | |
+
+Une case vide, et Qwen3.8-Flash-Next, n’ont pas de mesure : rien n’est affiché.
 
 ## Fichiers
 

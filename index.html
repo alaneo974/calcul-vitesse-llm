@@ -85,13 +85,10 @@ a{color:var(--accent)}
   <section class="card"><h2>Modèle</h2>
     <label for="family">Modèle</label><select id="family" style="margin-bottom:10px"></select>
     <label for="model">Quantification</label><select id="model"></select>
-    <p style="margin:12px 0 0;font-size:14px">Décodage spéculatif</p>
-    <label class="check"><input type="checkbox" id="mtp"><span>Tête MTP du modèle</span></label>
-    <label class="check"><input type="checkbox" id="dflash"><span>Brouillon DFlash 2</span></label>
-    <div id="textBox" style="margin-top:12px"><label for="text">Type de texte écrit</label><select id="text"></select></div>
+    <div style="margin-top:12px"><label for="text">Type de texte écrit</label><select id="text"></select></div>
     <details class="more" id="modelBox"><summary>En savoir plus</summary>
       <p class="hint" id="modelInfo"></p>
-      <p class="hint">Décodage spéculatif : un petit modèle propose des tokens, le grand les vérifie. Si les deux cases sont cochées, le plus rapide est utilisé. Plus le texte est prévisible, plus il va vite.</p></details>
+      <p class="hint">Décodage spéculatif : un petit modèle propose des tokens, le grand les vérifie. La tête MTP du modèle et DFlash 2 sont toujours calculés : le plus rapide est utilisé. Plus le texte est prévisible, plus il va vite.</p></details>
   </section>
   <section class="card" id="gpuSec"><h2>Cartes graphiques</h2>
     <label for="pick">Carte</label>
@@ -185,7 +182,7 @@ a{color:var(--accent)}
       <li><b>Lecture du prompt.</b> Les tokens du prompt sont traités ensemble : les poids sont lus une seule fois et le calcul devient le frein. Le chiffre suppose que tous les composants travaillent en même temps ; il est surtout optimiste pour les prompts courts.</li>
     </ul></details>
     <details class="more"><summary>Décodage spéculatif</summary><ul>
-      <li><b>Brouillon.</b> Un petit modèle propose plusieurs tokens, et le grand les vérifie en une seule passe : les mêmes poids lus servent à plusieurs tokens, sans changer le texte. Le calcul compare les méthodes cochées et garde la plus rapide, avec le meilleur nombre de tokens : aucun brouillon, la tête MTP du modèle (un token après l’autre, 7 au plus) ou <a href="https://inco.ai/blog/dflash2/">DFlash 2</a> (tout un bloc d’un coup, 15 au plus). Vérifier plus de tokens oblige à lire plus d’experts : proposer davantage n’est donc pas toujours mieux.</li>
+      <li><b>Brouillon.</b> Un petit modèle propose plusieurs tokens, et le grand les vérifie en une seule passe : les mêmes poids lus servent à plusieurs tokens, sans changer le texte. Le calcul compare toujours les trois méthodes et garde la plus rapide, avec le meilleur nombre de tokens : aucun brouillon, la tête MTP du modèle (un token après l’autre, 7 au plus) ou <a href="https://inco.ai/blog/dflash2/">DFlash 2</a> (tout un bloc d’un coup, 15 au plus). Vérifier plus de tokens oblige à lire plus d’experts : proposer davantage n’est donc pas toujours mieux.</li>
       <li><b>Tokens acceptés.</b> Ils viennent des mesures publiées avec les brouillons de <a href="https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2">Flash-Next</a>, <a href="https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2">Qwen4-35B</a> (<a href="https://huggingface.co/dymoo/Qwen4-35B-A3B-DFlash2">MTP</a>), <a href="https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2">Qwen3.8-27B</a> et <a href="https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2">Mistral 5 Nano</a>. Le calcul suppose que chaque token a la même chance d’être bon. Pour le JSON, une seule <a href="https://github.com/jesdga95/basalt/pull/4207">mesure</a>, sur Qwen3.8-27B, sert pour tous les modèles : c’est le chiffre le moins sûr.</li>
     </ul></details>
     <details class="more"><summary>Modèles et contexte</summary><ul>
@@ -241,5 +238,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=2"></script><script src="prices.js?v=3"></script><script src="engine.js?v=12"></script><script src="app.js?v=14"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=2"></script><script src="prices.js?v=3"></script><script src="engine.js?v=13"></script><script src="app.js?v=15"></script>
 </body></html>

@@ -23,7 +23,7 @@
     return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? (x.overlap ? ', avec la RAM en même temps' : ', puis RAM et SSD') : x.k === 1 ? ' seule' : '');
   };
 
-  const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', mtp: true, dflash: true, gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
+  const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
     board: 'ASUS ProArt X670E-Creator WiFi', cpus: 1, cores: 8, ghz: 5, isa: 32, mts: 6000, ch: 2, ram: 96, ssd: 7.4, ssdN: 1, gen: 5, lanes: 16, vres: 0.5, rres: 4, lp: 3, lc: 33, lb: 1.5, ls: 50 };
   // P : une ou deux configurations (A et B). S : celle que le formulaire modifie.
   const KEY = 'vitesse-llm-v2';
@@ -60,7 +60,7 @@
   function fillForm() {
     fillBoard();
     for (const k of NUM) $(k).value = S[k];
-    $('text').value = S.text; $('mtp').checked = S.mtp; $('dflash').checked = S.dflash;
+    $('text').value = S.text;
     fillModel();
   }
   for (const k of NUM) {
@@ -91,7 +91,6 @@
     fit(S, boardOf(S), true); fillForm(); render();
   });
   $('bridge').addEventListener('change', () => { S.bridge = $('bridge').checked; render(); });
-  for (const k of ['mtp', 'dflash']) $(k).addEventListener('change', () => { S[k] = $(k).checked; render(); });
   $('text').addEventListener('change', () => { S.text = $('text').value; render(); });
   fillForm();
   $('family').addEventListener('change', () => {
@@ -150,7 +149,7 @@
   const config = (gpus, S, on = plug(gpus, S)) => ({
     model: MODELS.find(m => m.id === S.model) || DEFAULT_MODEL, ctx: SHORT_CTX, gpus: on.gpus,
     ram: { gib: S.ram, mts: S.mts, channels: S.ch }, cpu: { tflops: S.cores * S.ghz * S.isa / 1000 }, ssd: { bw: S.ssd, count: S.ssdN },
-    text: S.text, drafts: { mtp: S.mtp, block: S.dflash },
+    text: S.text,
     sys: { pcieGen: S.gen, pcieLanes: S.lanes, slots: on.slots, bridge: S.bridge, latPcie: S.lp, latCards: S.lc, latBridge: S.lb, latSsd: S.ls, vramReserve: S.vres, ramReserve: S.rres },
   });
 
@@ -270,21 +269,20 @@
       : `Pour ce modèle, le parallèle entre cartes n’est pas rentable : ${p} tokens/s, contre ${c} à la chaîne.`);
 
     $('moreBox').hidden = $('curveCard').hidden = $('placeCard').hidden = $('sensCard').hidden = $('modeCard').hidden = $('splitCard').hidden = !r.ok;
-    // Sans brouillon, le type de texte ne change rien.
-    $('textBox').hidden = !S.mtp && !S.dflash; $('textCard').hidden = !r.ok || $('textBox').hidden;
+    $('textCard').hidden = !r.ok;
     if (!r.ok) {
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
-      const real = realistic(cfg.model, r), span = (v, f) => [...new Set(v.map(f))].join(' à ');
+      const real = realistic(cfg.model, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
-        ${real ? `<p style="margin:8px 0 0">Vitesse réaliste sans brouillon : <b>${span(real, speed)} tokens/s</b></p>
-        <p class="hint">${span(cfg.model.real, x => fmt(x * 100, 0))} % du maximum sans brouillon, d’après des mesures sur ${cfg.model.real[0] < cfg.model.real[1] ? 'deux moteurs' : 'un seul moteur'}. Indicatif.</p>` : ''}
+        ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b></p>
+        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum, d’après des mesures sur ${real.share[0] < real.share[1] ? 'deux moteurs' : 'un seul moteur'}. Indicatif.</p>` : ''}
         <div class="facts"><div><b>${r.draft ? draftName(r) : 'Aucun'}</b><span>décodage spéculatif</span></div>
         <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein principal</span></div>
         <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div></div>`;
-      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft && (S.mtp || S.dflash) ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
+      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
         <div class="facts"><div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
         <div><b>${full.prefill.limit}</b><span>frein à la lecture du prompt</span></div></div>
         <div class="facts"><div><b>${fmt(b.time * 1000 / r.tokens, 2)} ms</b><span>par token</span></div>

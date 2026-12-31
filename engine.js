@@ -15,6 +15,7 @@
    * Les experts utilisés récemment resservent souvent : le moteur les garde en VRAM et remplace les autres au fil du texte.
    * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
    * real : part [basse, haute] du maximum atteinte par de vrais moteurs, sans brouillon, en 4 bits et poids en VRAM. Absent : aucune mesure.
+   * realDraft : la même part avec brouillon, par type de texte. Basalt : sa vitesse sur RTX 5090 / le calcul.
    * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token.
    * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes).
    * block : modèle de brouillon DFlash 2 (Go en Q4_K_M, poids), qui propose tout un bloc de tokens en une passe.
@@ -46,6 +47,8 @@
       kvPerToken: 10240, kvReadTokens: 2048, indexPerToken: 320,
       state: 0.0315, syncBytes: 4096, hopBytes: 16384, mtpInFile: true,
       real: [0.50, 0.56],                     // 2 RX 6800, moteur sur mesure : 50 % ; RTX 5090, Basalt : 56 %
+      // conversation : moteur sur mesure (MTP + DFlash 2, 157 tok/s sur 310) et Basalt ; code : moteur sur mesure (163 sur 509) ; JSON : Basalt
+      realDraft: { chat: [0.51, 0.64], code: [0.32, 0.32], json: [0.38, 0.38] },
       block: [0.240, 0.395e9],                // RadixArk/Qwen4-35B-A3B-Dflash2 ; MTP : dymoo/Qwen4-35B-A3B-DFlash2
       accept: { chat: { mtp: [2.36, 3], block: [3.008, 7] }, code: { mtp: [2.85, 3], block: [4.86, 7] } },
       flops: { dense: 3.616e9, output: 1.017e9, experts: 2.013e9, state: 0.126e9, mtp: 0.157e9,
@@ -68,6 +71,7 @@
       kvPerToken: 32768, kvReadTokens: Infinity, indexPerToken: 0,
       state: 0.0755, syncBytes: 10240, hopBytes: 10240, mtpInFile: true,
       real: [0.85, 0.85],                     // RTX 5090, Basalt : 90 tok/s sur 106
+      realDraft: { chat: [0.63, 0.63], json: [0.62, 0.62] },
       block: [1.143, 1.924e9],                // z-lab/Qwen3.8-27B-DFlash2
       accept: { chat: { mtp: [3.74, 7], block: [4.10, 7] }, code: { mtp: [3.95, 7], block: [4.59, 7] } },
       flops: { dense: 48.706e9, output: 2.543e9, experts: 0, state: 0.302e9, mtp: 0.849e9,
@@ -93,6 +97,7 @@
       indexPerToken: 1024,                    // clés d'indexeur : 8 couches x 128 octets, pour chaque token
       state: 0.0158, syncBytes: 6144, hopBytes: 18432, mtpInFile: false, // 3 flux résiduels passent d'une carte à l'autre
       real: [0.69, 0.69],                     // RTX 5090, Basalt : 204 tok/s sur 296
+      realDraft: { chat: [0.77, 0.77] },
       block: [0.553, 0.922e9],                // TensorFold/NemoChonk-Nano-95B-A7B-DFlash2, taille en 4 bits estimée ; MTP : Basalt-RTX40, ticket 74
       accept: { chat: { mtp: [2.65, 3], block: [2.57, 15] }, code: { mtp: [3.34, 3], block: [2.98, 15] } },
       flops: { dense: 6.775e9, output: 1.611e9, experts: 3.523e9, state: 0.094e9, mtp: 0.284e9,
@@ -112,12 +117,14 @@
     })));
   const DEFAULT_MODEL = MODELS[2]; // Qwen3.8-Flash-Next UD-IQ4_XS
 
-  /* Vitesse réaliste sans brouillon [basse, haute] : le maximum x la part mesurée. null hors du cadre des mesures
-   * (autre quantification, pas de carte, poids en RAM ou sur SSD). La table n-gram, à peine lue, peut être ailleurs. */
-  function realistic(model, r) {
-    if (!model.real || model.bits !== 4 || !r.ok || !r.best.k) return null;
+  /* Vitesse réaliste [basse, haute] : le maximum x la part mesurée, avec ou sans brouillon selon ce que le calcul a retenu.
+   * null hors du cadre des mesures (type de texte non mesuré, autre quantification, pas de carte, poids en RAM ou sur SSD).
+   * La table n-gram, à peine lue, peut être ailleurs. */
+  function realistic(model, r, text) {
+    const share = r.ok && (r.draft ? model.realDraft?.[text] : model.real);
+    if (!share || model.bits !== 4 || !r.best.k) return null;
     const spill = r.best.alloc.some(a => a.dev.kind !== 'gpu' && a.parts.some(p => p.id !== 'table' && p.size > 1e-3));
-    return spill ? null : model.real.map(share => share * (r.plain ?? r.tps));
+    return spill ? null : { share, speed: share.map(x => x * r.tps) };
   }
 
   /* ---- Simplexe dense à deux phases : min c.x, A x (<=|=) b, x >= 0, b >= 0 ----
