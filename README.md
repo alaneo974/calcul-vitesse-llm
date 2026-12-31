@@ -19,6 +19,8 @@ Pour chaque composant : `temps = max(octets lus ÷ bande passante, opérations �
 Les temps de la VRAM, de la RAM et du SSD s’additionnent, selon les poids rangés dans chacun. Les cartes entre elles, et la carte avec la RAM pour les experts, peuvent travailler en même temps si c’est plus rapide, couche par couche. Le SSD compte pour 80 % de son débit annoncé, d’après des mesures. On ajoute les échanges entre composants.
 Un optimiseur linéaire cherche la répartition la plus rapide. C’est un plafond, pas une prévision.
 
+Pour les modèles mesurés, la page donne aussi une vitesse réaliste sans brouillon : la part du maximum atteinte par de vrais moteurs, en 4 bits, poids en VRAM. Qwen4-35B-A3B : 50 à 56 % (deux moteurs). Qwen3.8-27B : 85 %. Mistral 5 Nano : 69 % (un moteur). Qwen3.8-Flash-Next : pas de mesure.
+
 ## Fichiers
 
 - `index.html`, `app.js` : la page
