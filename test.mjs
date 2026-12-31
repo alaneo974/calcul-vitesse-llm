@@ -315,15 +315,16 @@ test('Basalt sur RTX 5090 : le plafond est au-dessus de ses mesures, avec et san
     const r = t => solve(cfg([['RTX 5090', 1]], { ...o, model: pick(f, q), text: t })), c = r('chat'), j = r('json');
     console.log('    ' + f.padEnd(16) + `sans ${off} / ${c.plain.toFixed(0)}, conversation ${chat} / ${c.tps.toFixed(0)}, JSON ${json || '-'} / ${j.tps.toFixed(0)}`);
     assert(off < c.plain && chat < c.tps && json < j.tps, f); } });
-test('vitesse réaliste : part mesurée du maximum, selon le brouillon et le texte, seulement en 4 bits et en VRAM', () => {
+test('vitesse réaliste : toujours donnée, mesurée ou estimée', () => {
   const { realistic } = globalThis.LLM, model = pick('qwen4-35b-a3b', 'UD-Q4_K_M'), run = (o, gpus = [['RTX 5090', 2]]) => solve(cfg(gpus, { model, ...o }));
-  const r = run({ text: 'chat' }), v = realistic(model, r, 'chat').speed;
-  assert(r.draft); near(v[0], 0.51 * r.tps); near(v[1], 0.64 * r.tps);
-  near(realistic(model, run(), 'chat').speed[1], 0.56 * run().tps);
-  near(realistic(model, run({ text: 'code' }), 'code').speed[0], 0.32 * run({ text: 'code' }).tps);
-  const dense = pick('qwen3.8-27b', 'UD-Q4_K_M'); assert.equal(realistic(dense, run({ model: dense, text: 'code' }), 'code'), null);
-  assert.equal(realistic(model, run({}, []), 'chat'), null); assert.equal(realistic(model, run({}, [['RTX 5070', 1]]), 'chat'), null);
-  for (const m of [pick('qwen4-35b-a3b', 'UD-IQ3_S'), pick('qwen3.8-flash-next', 'UD-Q4_K_XL')]) assert.equal(realistic(m, run({ model: m, text: 'chat' }), 'chat'), null); });
+  const check = (m, r, text, measured, lo, hi) => { const v = realistic(m, r, text); assert.equal(v.measured, measured); near(v.speed[0], lo * r.tps); near(v.speed[1], hi * r.tps); };
+  check(model, run({ text: 'chat' }), 'chat', true, 0.51, 0.64);
+  check(model, run(), 'chat', true, 0.50, 0.56);
+  check(model, run({ text: 'code' }), 'code', true, 0.32, 0.32);
+  check(model, run({}, []), 'chat', false, 0.50, 0.85);
+  check(model, run({}, [['RTX 5070', 1]]), 'chat', false, 0.50, 0.85);
+  for (const m of [pick('qwen4-35b-a3b', 'UD-IQ3_S'), pick('qwen3.8-flash-next', 'UD-Q4_K_XL')]) check(m, run({ model: m, text: 'chat' }), 'chat', false, 0.32, 0.77);
+  for (const m of MODELS) for (const g of [[], [['RTX 3090', 1]]]) { const r = run({ model: m, text: 'json' }, g); assert.equal(!!realistic(m, r, 'json'), r.ok); } });
 console.log('\nExemples (tok/s) et temps du classement complet :');
 for (const c of [[['RTX 5090', 1]], [['RTX 3090', 1]], [['RTX 3090', 2]], [['RTX 3090', 4]], [['RX 7900 XTX', 1]], [['RTX 4060', 1]], [['GTX 1080 Ti', 1]], [['GTX 980', 2]], [], [['RTX 5090', 4]]]) {
   const r = solve(cfg(c)); console.log('  ' + c.map(([n, q]) => q + 'x ' + n).join('+'), r.tps.toFixed(1), 'prompt ' + r.prefill.tps.toFixed(0) + ' (' + r.prefill.limit + ')', r.best.mode, 'k=' + r.best.k, 'lien ' + (r.best.linkTime * 1e3).toFixed(2) + 'ms'); }

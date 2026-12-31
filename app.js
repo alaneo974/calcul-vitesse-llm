@@ -278,7 +278,7 @@
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
         ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b></p>
-        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum, d’après des mesures sur ${real.share[0] < real.share[1] ? 'deux moteurs' : 'un seul moteur'}. Indicatif.</p>` : ''}
+        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum, ${!real.measured ? 'estimation : aucune mesure pour ce cas, la fourchette couvre toutes les mesures connues' : `d’après des mesures sur ${real.share[0] < real.share[1] ? 'deux moteurs' : 'un seul moteur'}. Indicatif`}.</p>` : ''}
         <div class="facts"><div><b>${r.draft ? draftName(r) : 'Aucun'}</b><span>décodage spéculatif</span></div>
         <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein principal</span></div>
         <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div></div>`;
