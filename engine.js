@@ -5,8 +5,9 @@
   const GIB = 1.073741824; // Gio -> Go
   const PCIE_LANE = { 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938 }; // Go/s par ligne et par sens
 
-  /* Un modèle = son architecture (config.json officiel) + ses quantifications 3 et 4 bits.
+  /* Un modèle = son architecture (config.json officiel) + toutes les quantifications GGUF publiées (1 à 16 bits).
    * Tailles en Go lues dans les en-têtes GGUF d'Unsloth, une ligne par quantification :
+   * Une ligne sans MTP dans son fichier finit par « false » : la tête vient alors du fichier à part.
    *   nom, bits, dense (lu en entier), tête de sortie (idem), experts, table de tokens, table n-gram,
    *   octets par ligne n-gram, tête MTP dense, tête MTP experts
    * flops : opérations par token (2 par poids utilisé), comptées sur les dimensions des tenseurs.
@@ -16,7 +17,7 @@
    * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
    * shares : part du maximum atteinte par de vrais moteurs, en 4 bits et poids en VRAM : [type de texte (null : sans brouillon),
    *   part, carte, nombre, moteur]. Basalt : sa vitesse sur RTX 5090 / le calcul. Absent : aucune mesure.
-   * kvLocalPerToken, window : couches à attention limitée aux window derniers tokens (kvPerToken ne compte alors que les autres).
+   * swa : couches à fenêtre glissante (cache et calcul limités aux derniers tokens), en plus de kvPerToken et attnPerKv.
    * accept : une méthode absente (pas de tête MTP) n'est pas calculée.
    * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token.
    * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes).
@@ -38,12 +39,19 @@
       flops: { dense: 7.329e9, output: 1.271e9, experts: 4.719e9, state: 0.226e9, mtp: 0.219e9,
         attnPerKv: 12 * 24 * 256 * 4, indexPerToken: 12 * 4 * 128 * 2 / 4 },
       quants: [
-        // 1 bit : hors des choix conseillés. Tenseurs principaux vérifiés sur les fichiers d'Unsloth ; tête MTP non vérifiée.
-        ['UD-IQ1_S', 1, 3.311685, 0.521472, 33.397146, 0.337715, 28.800138, 90, 0.086593, 0.668467],
+        ['UD-IQ1_S', 1, 3.311685, 0.521472, 33.397146, 0.337715, 28.800138, 90, 0.0642, 33.397146 / 48],
+        ['UD-IQ1_M', 1, 3.524022, 0.521472, 34.812723, 0.337715, 28.800138, 90, 0.0642, 34.812723 / 48],
+        ['UD-Q2_0', 2, 3.524022, 0.521472, 37.355520, 0.337715, 28.800138, 90, 0.0642, 37.355520 / 48],
+        ['UD-IQ2_XS', 2, 3.877916, 0.521472, 42.283827, 0.337715, 28.800138, 90, 0.0642, 42.283827 / 48],
+        ['UD-Q2_K_XL', 2, 3.877916, 0.521472, 46.032486, 0.337715, 28.800138, 90, 0.0642, 46.032486 / 48],
         ['UD-IQ3_XXS', 3, 3.480005, 0.521472, 50.292326, 0.521472, 28.800138, 90, 0.0642, 50.292326 / 48],
         ['UD-Q3_K_XL', 3, 3.617139, 0.521472, 56.177459, 0.337715, 28.800138, 90, 0.0642, 56.177459 / 48],
         ['UD-IQ4_XS', 4, 3.617139, 0.521472, 60.384870, 0.337715, 28.800138, 90, 0.0642, 60.384870 / 48],
         ['UD-Q4_K_XL', 4, 4.154724, 0.675430, 77.017907, 0.675430, 28.800138, 90, 0.0642, 77.017907 / 48],
+        ['UD-Q5_K_XL', 5, 4.154724, 0.675430, 98.369536, 0.675430, 54.400261, 170, 0.0642, 98.369536 / 48],
+        ['UD-Q6_K_XL', 6, 4.154724, 0.675430, 109.248512, 0.675430, 54.400261, 170, 0.0642, 109.248512 / 48],
+        ['Q8_0', 8, 4.117184, 0.675430, 128.345702, 0.675430, 54.400261, 170, 0.0642, 128.345702 / 48],
+        ['BF16', 16, 7.483707, 1.271398, 241.591910, 1.271398, 102.400492, 320, 0.0642, 241.591910 / 48],
       ],
     },
     {
@@ -59,14 +67,29 @@
       flops: { dense: 3.616e9, output: 1.017e9, experts: 2.013e9, state: 0.126e9, mtp: 0.157e9,
         attnPerKv: 10 * 16 * 256 * 4, indexPerToken: 10 * 4 * 128 * 2 / 4 },
       quants: [
-        ['UD-IQ3_XXS', 3, 1.837175, 0.417178, 14.176748, 0.286065, 11.520258, 72, 0.033807, 0.452985],
-        ['UD-IQ3_S', 3, 1.505399, 0.417178, 15.518925, 0.349635, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ1_S', 1, 1.427051, 0.286065, 7.876903, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ1_M', 1, 1.434915, 0.286065, 8.959033, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ2_XXS', 2, 1.515557, 0.349635, 9.747562, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ2_XS', 2, 1.615008, 0.417178, 10.183770, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ2_S', 2, 1.427739, 0.349635, 11.458839, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ2_M', 2, 1.493767, 0.349635, 12.465471, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-Q2_K_XL', 2, 1.689719, 0.417178, 13.270778, 0.286065, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ3_XXS', 3, 1.675957, 0.417178, 14.361297, 0.349635, 11.520258, 72, 0.033807, 0.452985],
+        ['UD-IQ3_S', 3, 1.581585, 0.417178, 15.518925, 0.349635, 11.520258, 72, 0.033807, 0.452985],
         ['UD-Q3_K_XL', 3, 2.020021, 0.417178, 16.139682, 0.286065, 11.520258, 72, 0.033807, 0.452985],
         ['UD-IQ4_XS', 4, 1.696273, 0.417178, 17.448305, 0.349635, 11.520258, 72, 0.040238, 0.553648],
         ['UD-IQ4_NL', 4, 2.020021, 0.417178, 18.253611, 0.286065, 11.520258, 72, 0.040238, 0.553648],
         ['UD-Q4_K_S', 4, 2.020021, 0.417178, 19.327353, 0.286065, 11.520258, 72, 0.040238, 0.553648],
         ['UD-Q4_K_M', 4, 2.020021, 0.540344, 20.149436, 0.349635, 11.520258, 72, 0.040238, 0.553648],
-        ['UD-Q4_K_XL', 4, 2.020021, 0.417178, 21.390950, 0.286065, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-Q4_K_XL', 4, 2.020021, 0.540344, 21.390950, 0.540344, 11.520258, 72, 0.040238, 0.553648],
+        ['UD-Q5_K_S', 5, 2.020021, 0.540344, 22.078816, 0.540344, 15.360344, 96, 0.047071, 0.660603],
+        ['UD-Q5_K_M', 5, 1.837175, 0.540344, 23.571988, 0.349635, 15.360344, 96, 0.047071, 0.660603],
+        ['UD-Q5_K_XL', 5, 2.020021, 0.540344, 24.142414, 0.417178, 15.360344, 96, 0.047071, 0.660603],
+        ['UD-Q6_K', 6, 2.020021, 0.540344, 25.283265, 0.417178, 21.760487, 136, 0.059530, 0.855638],
+        ['UD-Q6_K_XL', 6, 2.020021, 0.540344, 26.424115, 0.540344, 21.760487, 136, 0.059530, 0.855638],
+        ['Q8_0', 8, 2.000360, 0.540344, 34.225521, 0.540344, 21.760487, 136, 0.059530, 0.855638],
+        ['UD-Q8_K_XL', 8, 3.661943, 1.017119, 34.225521, 1.017119, 21.760487, 136, 0.107761, 1.610613],
+        ['BF16', 16, 3.661943, 1.017119, 64.424509, 1.017119, 40.960918, 256, 0.107761, 1.610613],
       ],
     },
     {
@@ -81,6 +104,12 @@
       flops: { dense: 48.706e9, output: 2.543e9, experts: 0, state: 0.302e9, mtp: 0.849e9,
         attnPerKv: 16 * 24 * 256 * 4, indexPerToken: 0 },
       quants: [
+        ['UD-IQ1_S', 1, 5.217745, 0.546304, 0, 0.417178, 0, 0, 0.265198, 0, false],
+        ['UD-IQ1_M', 1, 5.754690, 0.546304, 0, 0.417178, 0, 0, 0.265198, 0, false],
+        ['UD-IQ2_XXS', 2, 6.320962, 0.546304, 0, 0.327782, 0, 0, 0.265198, 0, false],
+        ['UD-IQ2_XS', 2, 6.740802, 0.546304, 0, 0.327782, 0, 0, 0.265198, 0, false],
+        ['UD-IQ2_S', 2, 7.279385, 0.715162, 0, 0.417178, 0, 0, 0.265198, 0, false],
+        ['UD-Q2_K_XL', 2, 8.454322, 0.715162, 0, 0.417178, 0, 0, 0.351009, 0],
         ['UD-IQ3_XXS', 3, 9.440516, 0.715162, 0, 0.417178, 0, 0, 0.351009, 0],
         ['UD-IQ3_S', 3, 10.258487, 0.874086, 0, 0.546304, 0, 0, 0.351009, 0],
         ['UD-Q3_K_XL', 3, 11.363998, 0.874086, 0, 0.546304, 0, 0, 0.351009, 0],
@@ -90,6 +119,17 @@
         ['UD-Q4_K_M', 4, 14.444149, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
         ['Q4_1', 4, 15.403678, 1.042944, 0, 0.794624, 0, 0, 0.288463, 0],
         ['UD-Q4_K_XL', 4, 15.539296, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
+        ['UD-Q5_K_S', 5, 16.644684, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
+        ['UD-Q5_K_M', 5, 17.750768, 1.042944, 0, 0.715162, 0, 0, 0.351009, 0],
+        ['UD-Q5_K_XL', 5, 18.221152, 1.350861, 0, 1.042944, 0, 0, 0.351009, 0],
+        ['UD-Q6_K', 6, 19.224631, 1.350861, 0, 1.042944, 0, 0, 0.351009, 0],
+        ['UD-Q6_K_M', 6, 20.331370, 1.350861, 0, 1.042944, 0, 0, 0.351009, 0],
+        ['UD-Q6_K_L', 6, 21.425740, 1.350861, 0, 1.042944, 0, 0, 0.351009, 0],
+        ['UD-Q6_K_XL', 6, 22.543251, 1.350861, 0, 1.042944, 0, 0, 0.351009, 0],
+        ['UD-Q8_K_L', 8, 24.981969, 1.350861, 0, 1.350861, 0, 0, 0.351009, 0],
+        ['Q8_0', 8, 25.883048, 1.350861, 0, 1.350861, 0, 0, 0.451320, 0],
+        ['UD-Q8_K_XL', 8, 26.984053, 2.542797, 0, 1.350861, 0, 0, 0.569285, 0],
+        ['BF16', 16, 48.711694, 2.542797, 0, 2.542797, 0, 0, 0.849451, 0],
       ],
     },
     {
@@ -106,35 +146,49 @@
       flops: { dense: 6.775e9, output: 1.611e9, experts: 3.523e9, state: 0.094e9, mtp: 0.284e9,
         attnPerKv: 8 * 16 * 256 * 4, indexPerToken: 8 * 4 * 128 * 2 },
       quants: [
+        ['UD-IQ2_XXS', 2, 2.430562, 0.553648, 23.303553, 0.452985, 0, 0, 0.088750, 1.711276],
         // NemoChonk Nano d'ISTA-DASLab. Tête MTP reprise de Mistral 5 Nano, pas mesurée.
         ['GSQ-RCO-IQ3_XXS', 3, 2.210810, 0.427819, 32.740737, 1.610613, 0, 0, 0.088750, 1.711276],
+        ['UD-Q2_K_XL', 2, 2.898225, 0.553648, 34.301018, 0.553648, 0, 0, 0.088750, 1.711276],
         ['UD-IQ3_XXS', 3, 3.028161, 0.553648, 37.245420, 0.553648, 0, 0, 0.088750, 1.711276],
         ['UD-Q3_K_XL', 3, 3.185402, 0.553648, 45.487227, 0.660603, 0, 0, 0.088750, 1.711276],
         ['UD-Q4_K_XL', 4, 3.736568, 0.855638, 47.915729, 0.855638, 0, 0, 0.088750, 1.711276],
+        ['UD-Q8_K_XL', 8, 6.868533, 1.610613, 47.915729, 1.610613, 0, 0, 0.088750, 1.711276],
       ],
     },
     {
-      // Dense : 52 couches d'attention, 3 sur 4 limitées à 2048 tokens, cache KV sur 2 têtes de 128. Pas de tête MTP.
-      // Tailles lues dans les en-têtes GGUF d'Unsloth, d'ISTA-DASLab (GSQ-RCO) et de Meta (INT4). vocab : 202048.
+      // Muse Glimmer 1.5 : dense. 13 couches lisent tout le contexte, 39 seulement les 2048 derniers tokens (fenêtre glissante).
+      // Pas de tête MTP, seulement le brouillon DFlash 2 de Meta. Aucune mesure sans brouillon reprise ici : pas de « real ».
       id: 'muse-glimmer-1.5-30b', name: 'Muse Glimmer 1.5 30B', layers: 52, attnLayers: 52, maxCtx: 1048576, vocab: 202048,
       experts: 1, expertsUsed: 0, ngramRows: 0,
-      kvPerToken: 6656, kvReadTokens: Infinity, indexPerToken: 0,   // 13 couches x 2 têtes x 128 x (K+V)
-      kvLocalPerToken: 19968, window: 2048,                         // 39 couches x 2 têtes x 128 x (K+V)
+      kvPerToken: 13 * 512, kvReadTokens: Infinity, indexPerToken: 0,  // 2 têtes KV x 128 x (K+V) par couche
+      swa: { tokens: 2048, kvPerToken: 39 * 512, attnPerKv: 39 * 32 * 128 * 4 },
       state: 0, syncBytes: 13312, hopBytes: 13312, mtpInFile: false,
-      block: [1.871, 2.772e9],                // brouillon officiel DFlash 2, Q4_K_M
-      // Brouillon officiel, 15 tokens proposés, température 1 : mesures de la fiche ARRANCORE/DFlash2-Muse-Glimmer-1.5-30B-LowVRAM.
-      accept: { chat: { block: [2.54, 15] }, code: { block: [4.20, 15] } },
-      flops: { dense: 50.327e9, output: 2.690e9, experts: 0, state: 0, mtp: 0,
-        attnPerKv: 13 * 32 * 128 * 4, attnPerKvLocal: 39 * 32 * 128 * 4, indexPerToken: 0 },
+      block: [1.871, 2.772e9],                // meta-models/Muse-Glimmer-1.5-30B-assistant, Q4_K_M d'Unsloth
+      // 2 RTX 3090, llama.cpp (tonyd2wild) : part des 15 tokens proposés acceptée, 13 % en texte libre et 48 % en code.
+      accept: { chat: { block: [2.95, 15] }, code: { block: [8.2, 15] } },
+      flops: { dense: 50.333e9, output: 2.690e9, experts: 0, state: 0, mtp: 0,
+        attnPerKv: 13 * 32 * 128 * 4, indexPerToken: 0 },
       quants: [
-        ['UD-IQ3_XXS', 3, 11.598320, 0.756494, 0, 0.756468, 0, 0, 0, 0],
-        ['UD-IQ3_M', 3, 11.827925, 0.756494, 0, 0.756468, 0, 0, 0, 0],
-        ['UD-Q3_K_XL', 3, 12.589052, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-IQ2_XXS', 2, 9.571727, 0.577857, 0, 0.577857, 0, 0, 0, 0],
+        ['UD-IQ2_XS', 2, 10.339457, 0.577857, 0, 0.577857, 0, 0, 0, 0],
+        ['UD-IQ2_M', 2, 10.725505, 0.756468, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-Q2_K_XL', 2, 10.913257, 0.756468, 0, 0.756468, 0, 0, 0, 0],
         ['GSQ-RCO-IQ3_XXS', 3, 9.210520, 0.714468, 0, 2.689663, 0, 0, 0, 0],
+        ['UD-IQ3_XXS', 3, 11.598346, 0.756468, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-IQ3_M', 3, 11.827952, 0.756468, 0, 0.756468, 0, 0, 0, 0],
         ['GSQ-RCO-IQ3_S', 3, 10.025107, 0.714468, 0, 2.689663, 0, 0, 0, 0],
-        ['UD-IQ4_XS', 4, 14.194692, 0.756494, 0, 0.714442, 0, 0, 0, 0],
-        ['UD-Q4_K_XL', 4, 14.160187, 0.756494, 0, 0.756468, 0, 0, 0, 0],
-        ['INT4-Q4_K', 4, 14.160187, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-Q3_K_XL', 3, 12.589079, 0.756468, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-IQ4_XS', 4, 14.194719, 0.756468, 0, 0.714442, 0, 0, 0, 0],
+        ['INT4-Q4_K', 4, 14.160214, 0.756468, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-Q4_K_XL', 4, 14.160214, 0.756468, 0, 0.756468, 0, 0, 0, 0],
+        ['NVFP4', 4, 14.160232, 0.756468, 0, 1.428883, 0, 0, 0, 0],
+        ['UD-Q5_K_M', 5, 16.974797, 1.103182, 0, 1.103182, 0, 0, 0, 0],
+        ['UD-Q5_K_L', 5, 17.549050, 1.103182, 0, 1.103182, 0, 0, 0, 0],
+        ['UD-Q5_K_XL', 5, 19.410467, 0.924572, 0, 1.428883, 0, 0, 0, 0],
+        ['UD-Q6_K_XL', 6, 23.700232, 1.103182, 0, 1.428883, 0, 0, 0, 0],
+        ['Q8_0', 8, 26.742077, 1.428883, 0, 1.428883, 0, 0, 0, 0],
+        ['BF16', 16, 50.333071, 2.689663, 0, 2.689663, 0, 0, 0, 0],
       ],
     },
   ];
@@ -145,12 +199,12 @@
     f.realDraft = Object.fromEntries(['chat', 'code', 'json'].filter(t => of(t).length).map(t => [t, span(of(t))]));
   }
   const MODELS = FAMILIES.flatMap(({ quants, ...family }) => quants.map(
-    ([quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts]) => ({
+    ([quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts, mtpInFile = family.mtpInFile]) => ({
       ffnLayers: family.layers, moeLayers: family.layers, vocab: 248320, ...family, family: family.id, id: family.id + '-' + quant.toLowerCase().replace('ud-iq4_xs', 'iq4xs'),
-      quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts,
-      file: dense + output + expertsSize + tokenEmbd + ngram + (family.mtpInFile ? mtpDense + mtpExperts : 0),
+      quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts, mtpInFile,
+      file: dense + output + expertsSize + tokenEmbd + ngram + (mtpInFile ? mtpDense + mtpExperts : 0),
     })));
-  const DEFAULT_MODEL = MODELS.find(m => m.family === 'qwen3.8-flash-next' && m.quant === 'UD-IQ4_XS');
+  const DEFAULT_MODEL = MODELS.find(m => m.id === 'qwen3.8-flash-next-iq4xs');
 
   /* Vitesse réaliste [basse, haute] : le maximum x la part atteinte, avec ou sans brouillon selon ce que le calcul a retenu.
    * measured : la part vient de mesures de ce modèle et de ce type de texte, en 4 bits, poids en VRAM (la table n-gram,
@@ -270,13 +324,13 @@
       const [f0, h0] = i ? model.hot[i - 1] : [0, 0], part = f - f0, load = h - h0, size = model.expertsSize * part;
       return { size, load, read: size * (1 - Math.pow(1 - Math.min(1, p * load / part), batch)), flops: model.flops.experts * batch * load };
     }) : [];
-    const local = model.window ? Math.min(ctx, model.window) : 0, kvLocal = local * (model.kvLocalPerToken || 0);
-    const kvSize = (ctx * model.kvPerToken + kvLocal) / 1e9;
+    const swa = model.swa, windowed = swa ? Math.min(ctx, swa.tokens) * swa.kvPerToken : 0;
+    const kvSize = (ctx * model.kvPerToken + windowed) / 1e9;
     const items = [
       { id: 'dense', label: 'Couches denses (attention, routeurs…)', size: model.dense, read: model.dense },
       { id: 'output', label: 'Tête de sortie', size: model.output, read: model.output },
       { id: 'experts', label: 'Experts (MoE)', size: model.expertsSize, read: tranches.reduce((s, t) => s + t.read, 0), tranches },
-      { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * (Math.min(ctx, model.kvReadTokens) * model.kvPerToken + kvLocal) / 1e9) },
+      { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * (Math.min(ctx, model.kvReadTokens) * model.kvPerToken + windowed) / 1e9) },
       { id: 'state', label: 'États récurrents + index', size: model.state + ctx * model.indexPerToken / 1e9, read: 2 * model.state * batch + ctx * model.indexPerToken / 1e9 },
       { id: 'embd', label: 'Embeddings des tokens', size: model.tokenEmbd, read: batch * model.tokenEmbd / model.vocab, readSsd: batch * 4096 / 1e9 },
       { id: 'table', label: 'Table n-gram (engram)', size: model.ngram,
@@ -290,7 +344,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     }
     const f = model.flops, perToken = {
       dense: f.dense, experts: f.experts, table: 0, embd: 0,
-      ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens) + (f.attnPerKvLocal || 0) * local, state: f.state + f.indexPerToken * ctx,
+      ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens) + (swa ? swa.attnPerKv * Math.min(ctx, swa.tokens) : 0), state: f.state + f.indexPerToken * ctx,
     };
     for (const it of items) {
       if (it.id === 'output') it.flops = f.output * batch;
@@ -406,8 +460,8 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     function prefill(best, used) {
       const N = ctx, f = model.flops, near = Math.min(N, model.kvReadTokens);
       const avgKv = (near * near / 2 + (N - near) * near) / N;
-      const win = Math.min(N, model.window || 0), localWork = (f.attnPerKvLocal || 0) * (win * win / 2 + (N - win) * win) / N;
-      const work = { dense: N * f.dense, output: f.output, experts: N * f.experts, ctx: N * (f.attnPerKv * avgKv + localWork), state: N * (f.state + f.indexPerToken * N / 2) };
+      const w = model.swa?.tokens, avgWindow = !w ? 0 : N <= w ? N / 2 : (w * w / 2 + (N - w) * w) / N;
+      const work = { dense: N * f.dense, output: f.output, experts: N * f.experts, ctx: N * (f.attnPerKv * avgKv + (w ? model.swa.attnPerKv * avgWindow : 0)), state: N * (f.state + f.indexPerToken * N / 2) };
       const touched = 1 - Math.pow(1 - model.expertsUsed / model.experts, N);
       const total = Object.values(work).reduce((s, v) => s + v, 0);
       // Table n-gram sur le SSD : 16 lectures de 4 Kio par token du prompt.
@@ -654,8 +708,9 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     if (!best.ok) return best;
     const plain = best.tps;
     for (const [block, max, probes] of [[false, 7, [1, 3, 6]], [true, 15, [2, 5, 9, 15]]]) {
-      if (!drafts[block ? 'block' : 'mtp'] || !config.model.accept.chat[block ? 'block' : 'mtp']) continue;
-      const accept = chance(text === 'json' ? JSON_ACCEPT : config.model.accept[text][block ? 'block' : 'mtp']), seen = {};
+      const method = block ? 'block' : 'mtp';
+      if (!drafts[method] || !config.model.accept[text === 'json' ? 'chat' : text][method]) continue;
+      const accept = chance(text === 'json' ? JSON_ACCEPT : config.model.accept[text][method]), seen = {};
       const at = n => seen[n] ??= { ...solve({ ...config, mtp: { on: true, block, n, accept } }), draft: { block, n, accept } };
       const speed = n => (at(n).ok ? at(n).tps : 0);
       let n = probes.reduce((a, b) => (speed(b) > speed(a) ? b : a));

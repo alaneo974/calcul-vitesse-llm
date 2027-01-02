@@ -58,8 +58,8 @@
   function fillModel() {
     const m = model();
     const list = MODELS.filter(x => x.family === m.family), option = x => `<option value="${x.id}">${x.quant} (${x.bits} bit${x.bits > 1 ? 's' : ''}, ${fmt(x.file)} Go)</option>`;
-    const low = list.filter(x => x.bits < 3);
-    $('model').innerHTML = list.filter(x => x.bits >= 3).map(option).join('') + (low.length ? `<optgroup label="Hors des choix conseillés">${low.map(option).join('')}</optgroup>` : '');
+    const low = list.filter(x => x.bits === 1);
+    $('model').innerHTML = list.filter(x => x.bits > 1).map(option).join('') + (low.length ? `<optgroup label="Hors des choix conseillés">${low.map(option).join('')}</optgroup>` : '');
     $('family').value = m.family; $('model').value = m.id;
   }
   /* Caractéristiques de la carte mère, à cocher. */

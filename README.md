@@ -4,7 +4,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 
 **Page : https://alaneo974.github.io/calcul-vitesse-llm/**
 
-- 5 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano, Muse Glimmer 1.5 30B (et Flash-Next en 1 bit, hors des choix conseillés)
+- 5 modèles, avec toutes leurs quantifications GGUF (de 1 à 16 bits) : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano, Muse Glimmer 1.5 30B
 - 101 cartes PCIe NVIDIA et AMD à refroidissement actif, d’au moins 400 Go/s, multi-GPU et ponts compris
 - Prix d’occasion (Leboncoin, eBay) des cartes et de la RAM : un graphique vitesse / prix par quantité de VRAM, de 1 à 4 cartes identiques
 - Cartes mères : ports PCIe, second processeur nécessaire ou non, RAM maximale, DDR4 ou DDR5
@@ -29,7 +29,7 @@ Pour les modèles mesurés, la page donne aussi une vitesse réaliste : la part 
 | Qwen3.8-27B | 63 % | | 62 % |
 | Mistral 5 Nano | 77 % | | |
 
-Sans brouillon : 50 à 85 %. Tous les autres cas (case vide, Qwen3.8-Flash-Next, 3 bits, RAM ou SSD, processeur seul) sont une estimation, de la plus basse à la plus haute part mesurée : 32 à 77 % avec brouillon, 50 à 85 % sans.
+Sans brouillon : 50 à 85 %. Tous les autres cas (case vide, Qwen3.8-Flash-Next, Muse Glimmer, autres quantifications que 4 bits, RAM ou SSD, processeur seul) sont une estimation, de la plus basse à la plus haute part mesurée : 32 à 77 % avec brouillon, 50 à 85 % sans.
 
 ## Vitesse réaliste à partir de mesures
 
