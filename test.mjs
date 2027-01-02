@@ -1,7 +1,10 @@
 // node test.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import './gpus.js'; import './boards.js'; import './prices.js'; import './engine.js'; import './mesures.js'; import './connecteur.js';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import './gpus.js'; import './boards.js'; import './prices.js'; import './engine.js'; import './mesures.js'; import './connecteur.js'; import './detection.js';
 const { MODELS, DEFAULT_MODEL, solve, workload, simplex, GIB } = globalThis.LLM, GPUS = globalThis.GPUS, model = DEFAULT_MODEL;
 // Cartes de moins de 400 Go/s : retirées du site, gardées ici car des mesures de la communauté et des cas limites s'appuient dessus.
 const OLD_ROWS = [
@@ -435,6 +438,130 @@ await atest('connecteur : adresses locales seulement, et mesures au format (mote
     const m = C.toMeasure(got, { type, name: 'moteur fictif', date: '2027-01-02', model: Q4, usage: 'conversation', method: got.draft ? 'mtp' : 'aucun', placement: 'vram', cards: [{ gpu: gpu('RX 6800'), count: 2 }], slots: [[4, 8], [4, 4]], ram: { gio: 16, mts: 5600, canaux: 2 }, cpu: null, ssd: 0 });
     const res = M.read(file(m)); assert(res.ok, String(res.errors)); }
   await assert.rejects(C.measure({ type: 'llamacpp', url: 'http://127.0.0.1:1', fetch: async () => { throw new Error('x'); } }), /injoignable/); });
+// Détection des composants
+const D = globalThis.DETECTION, B = globalThis.BOARD;
+const PCCFG = { model: DEFAULT_MODEL.id, text: 'code', gpus: [['NVIDIA:RTX 5090', 1]], bridge: false, bRam: 'DDR5', bReg: false, bCh: 2, bDimms: 4, bMax: 192, bSock: 1, bPorts: 2, lanes2: 8, split: true, bM2: 2, m2gen: 4,
+  cpus: 1, cores: 8, ghz: 5, isa: 32, mts: 6000, ch: 2, ram: 96, ssd: 7.4, ssdN: 1, gen: 5, lanes: 16, vres: 0.5, rres: 4, lp: 3, lc: 33, lb: 1.5, ls: 50 };
+const link = d => 'https://alaneo974.github.io/calcul-vitesse-llm/#pc=' + Buffer.from(JSON.stringify(d)).toString('base64url');
+const found = d => { const r = D.read(link({ v: 1, ...d })); assert(r.ok, String(r.errors)); return r.data; };
+/* Applique, et vérifie ce qui doit toujours être vrai : S intact, réglages gardés, configuration que la page ne corrige plus. */
+const applied = (d, S = PCCFG) => { const before = structuredClone(S), r = D.apply(found(d), S); assert.deepEqual(S, before);
+  for (const k of ['model', 'text', 'vres', 'rres', 'lp', 'lc', 'lb', 'ls']) assert.equal(r.set[k], S[k]);
+  assert.deepEqual(Object.keys(r.set).sort(), Object.keys(S).sort());
+  const again = structuredClone(r.set); B.tidy(again); B.fit(again, B.fromSpec(again)); assert.deepEqual(again, r.set);
+  for (const k of Object.keys(B.OPTIONS)) assert(B.OPTIONS[k].includes(r.set[k]), `${k} ${r.set[k]}`);
+  assert(r.set.gpus.reduce((n, g) => n + g[1], 0) <= B.ports(B.fromSpec(r.set), r.set.cpus)); return r; };
+const cites = (r, re) => assert(r.missing.some(m => re.test(m)), `${re} absent de ${r.missing.join(' / ')}`);
+
+test('détection : noms des cartes', () => {
+  const is = (name, mem, want, laptop) => assert.equal(D.match(name, mem, laptop).gpu?.name, want, name);
+  for (const g of GPUS) { // chaque carte de la liste se retrouve, seule ou parmi ses versions
+    const m = D.match(`${g.vendor} ${g.name}`, g.mem); assert(m.gpu === g || (!m.gpu && m.candidates.includes(g)), g.name); }
+  is('NVIDIA GeForce RTX 3090', 24, 'RTX 3090'); is('NVIDIA GeForce RTX 3090 Ti', 23.99, 'RTX 3090 Ti'); is('NVIDIA GeForce RTX 4070 Ti SUPER', 15.99, 'RTX 4070 Ti Super');
+  is('AMD Radeon RX 7900 XTX', 23.98, 'RX 7900 XTX'); is('AMD Radeon(TM) RX 6800 XT', null, 'RX 6800 XT'); is('NVIDIA GeForce RTX 5090', 31.84, 'RTX 5090');
+  is('NVIDIA GeForce RTX 3080', 10, 'RTX 3080 10 Go'); is('NVIDIA GeForce RTX 3080', 12, 'RTX 3080 12 Go'); is('NVIDIA GeForce RTX 5060 Ti', 15.93, 'RTX 5060 Ti 16 Go'); is('NVIDIA GeForce RTX 5060 Ti', 7.96, 'RTX 5060 Ti 8 Go');
+  is('NVIDIA RTX 6000 Ada Generation', 47.99, 'RTX 6000 Ada'); is('Quadro RTX 6000', 24, 'Quadro RTX 6000'); is('NVIDIA RTX A6000', 47.99, 'RTX A6000'); is('NVIDIA TITAN X (Pascal)', 12, 'Titan X (Pascal)');
+  is('NVIDIA RTX PRO 6000 Blackwell Workstation Edition', 95.6, 'RTX PRO 6000 Blackwell'); is('NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition', 95.6, 'RTX PRO 6000 Blackwell Max-Q');
+  is('NVIDIA GA102 [GeForce RTX 3080 Lite Hash Rate]', 10, 'RTX 3080 10 Go'); is('AMD Navi 32 [Radeon RX 7700 XT / 7800 XT]', 15.98, 'RX 7800 XT'); is('NVIDIA TU102GL [Quadro RTX 6000/8000]', 47.5, 'Quadro RTX 8000'); });
+test('détection : noms ambigus, portables, puces intégrées, cartes absentes de la liste', () => {
+  const no = (name, mem, why, candidates = [], laptop) => { const m = D.match(name, mem, laptop); assert.equal(m.gpu, null, name); assert.equal(m.why, why, name); assert.deepEqual(m.candidates.map(g => g.name).sort(), [...candidates].sort(), name); };
+  no('NVIDIA GeForce RTX 3080', null, 'plusieurs', ['RTX 3080 10 Go', 'RTX 3080 12 Go']); no('NVIDIA GeForce RTX 4070', 11.99, 'plusieurs', ['RTX 4070 (GDDR6X)', 'RTX 4070 (GDDR6)']);
+  no('AMD Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]', 15.98, 'plusieurs', ['RX 6800', 'RX 6800 XT', 'RX 6900 XT']);
+  const navi31 = 'AMD Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]'; // le nom cite aussi une puce de portable
+  no(navi31, 23.98, 'plusieurs', ['RX 7900 XTX']); assert.equal(D.match(navi31, 23.98, false).gpu.name, 'RX 7900 XTX');
+  no('Radeon RX Vega', 7.98, 'plusieurs', ['RX Vega 56', 'RX Vega 64']); no('AMD Radeon (TM) R9 Fury Series', 4, 'plusieurs', ['R9 Fury X', 'R9 Fury']);
+  no('NVIDIA GeForce RTX 4090', 48, 'memoire', ['RTX 4090']); no('NVIDIA GeForce RTX 3080', 16, 'memoire', ['RTX 3080 10 Go', 'RTX 3080 12 Go']);
+  for (const n of ['NVIDIA GeForce RTX 4090 Laptop GPU', 'NVIDIA GeForce RTX 3080 Laptop GPU', 'NVIDIA GeForce RTX 2080 with Max-Q Design', 'NVIDIA GA104M [GeForce RTX 3070 Mobile / Max-Q]', 'AMD Radeon RX 7900M', 'NVIDIA RTX PRO 5000 Blackwell Generation Laptop GPU']) for (const mem of [null, 8, 16, 24]) no(n, mem, 'portable');
+  no('NVIDIA GeForce RTX 2070', 8, 'portable', [], true); // ancien portable : même nom que la carte de bureau
+  for (const n of ['AMD Radeon(TM) Graphics', 'AMD Radeon 780M Graphics', 'AMD Radeon RX Vega 11 Graphics', 'Intel(R) UHD Graphics 770', 'Intel(R) Iris(R) Xe Graphics', 'AMD Raphael', 'AMD Cezanne [Radeon Vega Series / Radeon Vega Mobile Series]']) no(n, 0.5, 'integree');
+  for (const n of ['NVIDIA GeForce RTX 3060', 'NVIDIA GeForce RTX 4060 Ti', 'NVIDIA GeForce GTX 1080', 'NVIDIA GeForce GTX TITAN X', 'AMD Radeon RX 7600', 'AMD Radeon RX 6700 XT', 'NVIDIA RTX 4000 Ada Generation', 'NVIDIA RTX PRO 6000 Blackwell Server Edition', 'Intel(R) Arc(TM) A770 Graphics', 'AMD Radeon Pro 5700 XT', '[', '//', 'x']) no(n, null, 'inconnue'); });
+test('détection : lecture du lien, aller-retour de l’encodage, données hostiles', () => {
+  const name = 'Carte « été » "spéciale" ÿþ ~?', d = { v: 1, laptop: null, gpus: [{ n: 1, name, mem: 8, gen: null, lanes: null }], cpu: null, ram: null, ssds: null }, url = link(d);
+  for (const t of [url, url.slice(url.indexOf('#')), url.slice(url.indexOf('#') + 1), JSON.stringify(d), `  ${url.slice(0, 90)}\n${url.slice(90)}\r\n`]) assert.deepEqual(D.read(t), { ok: true, data: d });
+  const bad = t => { const r = D.read(t); assert.equal(r.ok, false, String(t).slice(0, 80)); assert(r.errors.length && r.errors.length <= 5 && r.errors.every(e => e.length < 120)); };
+  for (const t of [undefined, null, 5, {}, '', '   ', 'bonjour', '#pc=', '#pc=!!!', '#pc=_w', '[]', '{', '{}', 'null', '{"v":2}', '{"v":"1"}', url.slice(0, -7), 'x'.repeat(9000), JSON.stringify({ v: 1, a: 'x'.repeat(9000) })]) bad(t);
+  const json = o => JSON.stringify({ v: 1, ...o }), g = o => json({ gpus: [{ name: 'RTX 3090', ...o }] });
+  for (const t of [json({ gpus: {} }), json({ gpus: 'x' }), json({ gpus: [null] }), json({ gpus: [{}] }), json({ gpus: [[]] }), json({ gpus: Array(17).fill({ name: 'RTX 3090' }) }), g({ name: '<img src=x onerror=alert(1)>' }), g({ name: 'a\u202eb' }), g({ name: 'a\u0000' }), g({ name: 'x'.repeat(121) }), g({ name: 5 }), g({ n: 0 }), g({ n: 1e9 }), g({ n: 1.5 }), g({ mem: -1 }), g({ mem: '24' }), g({ gen: 99 }), g({ lanes: 1e6 }),
+    json({ cpu: [] }), json({ cpu: { cores: 1e9 } }), json({ cpu: { isa: 33 } }), json({ cpu: { sockets: 0 } }), json({ ram: { gib: 1e308 } }), '{"v":1,"ram":{"gib":1e999}}', json({ ram: { type: 'constructor' } }), json({ ram: { server: 'oui' } }), json({ ssds: [{ bus: '__proto__' }] }), json({ ssds: Array(33).fill({}) }), json({ laptop: 1 })]) bad(t);
+  const r = D.read('{"v":1,"__proto__":{"x":1},"user":"moi","gpus":[{"name":"RTX 3090","serial":"123","__proto__":{"mem":5}}]}'); // champs en trop : laissés de côté
+  assert(r.ok); assert.equal({}.x, undefined); assert.deepEqual(r.data, { v: 1, laptop: null, gpus: [{ n: 1, name: 'RTX 3090', mem: null, gen: null, lanes: null }], cpu: null, ram: null, ssds: null }); });
+test('détection : PC courant', () => {
+  const r = applied({ laptop: false, gpus: [{ name: 'AMD Radeon(TM) Graphics', mem: 0.5, gen: 4, lanes: 16 }, { name: 'NVIDIA GeForce RTX 3090', mem: 24, gen: 4, lanes: 16 }], cpu: { name: 'AMD Ryzen 7 5800X 8-Core Processor', cores: 8, ghz: 3.801, sockets: 1 },
+    ram: { gib: 31.2, mts: 3600, type: 'DDR4', sticks: 2, slots: 4, max: 128, server: false }, ssds: [{ bus: 'sata' }, { bus: 'nvme', gen: 3, lanes: 4 }] }), s = r.set;
+  assert.deepEqual(s.gpus, [['NVIDIA:RTX 3090', 1]]);
+  assert.deepEqual([s.bRam, s.ram, s.mts, s.ch, s.bCh, s.bDimms, s.bMax, s.bReg, s.cores, s.ghz, s.isa, s.gen, s.lanes, s.ssd, s.ssdN], ['DDR4', 32, 3600, 2, 2, 4, 128, false, 8, 3.8, 32, 4, 16, 3.5, 1]);
+  cites(r, /Canaux/); cites(r, /Ports PCIe/); cites(r, /2 SSD/); assert(!r.missing.some(m => /Graphics/.test(m)));
+  // Une seule barrette : un seul canal. DDR5 à 3600 MT/s : la page ne descend pas si bas, et le dit.
+  const one = applied({ cpu: { name: 'AMD Ryzen 7 7700' }, ram: { gib: 16, mts: 3600, type: 'DDR5', sticks: 1 } }); assert.deepEqual([one.set.ch, one.set.mts, one.set.ram], [1, 4800, 16]); cites(one, /3600 MT\/s lus, 4800 retenus/); });
+test('détection : station à 4 cartes, ports inégaux, et bi-processeur', () => {
+  const card = { name: 'NVIDIA GeForce RTX 3090', mem: 24 };
+  const r = applied({ laptop: false, gpus: [{ n: 3, ...card, gen: 4, lanes: 16 }, { n: 1, ...card, gen: 3, lanes: 8 }], cpu: { name: 'AMD EPYC 7532 32-Core Processor', cores: 32, ghz: 2.4, sockets: 1, isa: 32 }, ram: { gib: 503.5, mts: 3200, type: 'DDR4', sticks: 8, slots: 8, max: 4096, server: true }, ssds: [] }), s = r.set;
+  assert.deepEqual(s.gpus, [['NVIDIA:RTX 3090', 4]]); assert.deepEqual([s.ram, s.ch, s.bCh, s.bDimms, s.bReg, s.bPorts, s.gen, s.lanes, s.lanes2, s.split, s.ssd], [512, 8, 8, 8, true, 4, 4, 16, 4, false, 0]); // 3.0 x8 = 4.0 x4
+  cites(r, /NVLink/);
+  const two = applied({ cpu: { name: 'Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz', cores: 28, ghz: 2.4, sockets: 2 }, gpus: [{ n: 2, name: 'Tesla P40', mem: 24, gen: 3, lanes: 16 }], ram: { gib: 251.6, mts: 2400, type: 'DDR4', sticks: 16, slots: 32, server: true } });
+  assert.deepEqual([two.set.bSock, two.set.cpus, two.set.cores, two.set.ch, two.set.bCh, two.set.ram, two.set.isa, two.set.bDimms, two.set.gpus.length], [2, 2, 28, 8, 4, 256, 32, 24, 0]); cites(two, /Tesla P40.*pas comptée/); cites(two, /32 trouvés, 24 retenus/);
+  // La carte mère déduite accepte toujours la RAM en place, même si la fiche de la carte mère est fausse.
+  const wrong = applied({ ram: { gib: 384, type: 'DDR5', mts: 4800, sticks: 12, slots: 1, max: 64 } }); assert.equal(wrong.set.ram, 384); cites(wrong, /RAM maximale/); cites(wrong, /Emplacements de RAM/);
+  const huge = applied({ gpus: [{ n: 12, ...card }], cpu: { cores: 224, sockets: 4 }, ram: { gib: 12000, type: 'DDR5' } }); assert.equal(huge.set.gpus[0][1], 8); assert.equal(huge.set.cores, 112); cites(huge, /12 cartes/); cites(huge, /4 processeurs/); cites(huge, /RAM limitée/);
+  assert.deepEqual(applied({ gpus: [{ n: 2, name: 'AMD Radeon (TM) Pro Duo', mem: 4 }] }).set.gpus, [['AMD:Radeon Pro Duo (Fiji)', 1]]); }); // une carte, deux puces
+test('détection : Linux sans débit de RAM, carte ambiguë, rien trouvé', () => {
+  const r = applied({ gpus: [{ name: 'AMD Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]', mem: 15.98, gen: 4, lanes: 16 }], cpu: { name: 'Intel(R) Core(TM) i7-12700K', cores: 12, ghz: 3.6, sockets: 1, isa: 32 }, ram: { gib: 62.6 }, ssds: [{ bus: 'nvme' }] });
+  assert.deepEqual([r.set.gpus, r.set.ram, r.set.mts, r.set.bRam, r.set.ssd], [[], 64, 6000, 'DDR5', 7.4]);
+  cites(r, /RX 6800, RX 6800 XT, RX 6900 XT|RX 6900 XT, RX 6800 XT, RX 6800/); cites(r, /Débit de la RAM/); cites(r, /Génération de RAM/); cites(r, /Emplacements de RAM/); cites(r, /Vitesse du SSD/);
+  const none = applied({}); assert.deepEqual(none.set, PCCFG); assert.deepEqual(none.done, []); for (const re of [/Processeur/, /RAM/, /Cartes graphiques/, /SSD/, /Ports PCIe/]) cites(none, re);
+  assert.deepEqual(applied({ gpus: [] }).set.gpus, []); });
+test('détection : choix entre plusieurs cartes', () => {
+  const d = { laptop: false, gpus: [{ n: 2, name: 'NVIDIA GeForce RTX 4070', mem: 12, gen: 4, lanes: 16 }, { name: 'NVIDIA GeForce RTX 3090', mem: 24, gen: 4, lanes: 4 }, { name: 'NVIDIA GeForce RTX 3060', mem: 12 }] }, data = found(d), X = 'NVIDIA:RTX 4070 (GDDR6X)', Y = 'NVIDIA:RTX 4070 (GDDR6)';
+  const go = c => D.apply(data, PCCFG, c), none = go(), count = r => Object.fromEntries(r.set.gpus);
+  assert.deepEqual(none.ask.map(a => [a.key, a.candidates.map(g => g.id).sort()]), [['0.0', [Y, X].sort()], ['0.1', [Y, X].sort()]]);
+  assert.deepEqual(none.set.gpus, [['NVIDIA:RTX 3090', 1]]); cites(none, /^2 × NVIDIA GeForce RTX 4070 : le nom ne suffit pas/); cites(none, /RTX 3060.*pas comptée/);
+  assert.deepEqual(count(go({ '0.0': X, '0.1': X })), { 'NVIDIA:RTX 3090': 1, [X]: 2 }); const one = go({ '0.0': X, '0.1': Y }); assert.deepEqual(count(one), { 'NVIDIA:RTX 3090': 1, [X]: 1, [Y]: 1 }); assert(!one.missing.some(m => /4070/.test(m)));
+  const half = go({ '0.1': Y }); assert.deepEqual(count(half), { 'NVIDIA:RTX 3090': 1, [Y]: 1 }); cites(half, /^NVIDIA GeForce RTX 4070/); cites(applied({ gpus: [{ name: 'NVIDIA GeForce RTX 3060' }] }), /Aucune carte graphique retenue/);
+  for (const r of [none, one, half]) assert.deepEqual([r.set.bPorts, r.set.gen, r.set.lanes, r.set.lanes2], [4, 4, 16, 4]); // une carte non comptée occupe quand même son port
+  // Un choix hors des candidats est ignoré, et le compte reste dans la limite des ports.
+  for (const bad of ['NVIDIA:RTX 5090', '__proto__', '', null, 5]) assert.deepEqual(go({ '0.0': bad }).set, none.set);
+  const many = found({ gpus: [{ n: 12, name: 'NVIDIA GeForce RTX 4070', mem: 12 }] }), all = D.apply(many, PCCFG, Object.fromEntries(Array.from({ length: 12 }, (_, k) => [`0.${k}`, X]))); assert.deepEqual(all.set.gpus, [[X, 8]]); assert.equal(all.set.bPorts, 8); });
+test('détection : la page ne met jamais une donnée détectée dans du HTML', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8'), part = app.slice(app.indexOf('/* ---- Détection du PC ----'), app.indexOf('/* Onglets :')), html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert(part.length > 1000 && !/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(part)); const at = f => html.indexOf(`src="${f}.js?v=`);
+  assert(at('detection') > at('gpus') && at('detection') > at('boards') && at('app') > at('detection'));
+  for (const f of ['detecter.ps1', 'detecter.sh']) { const t = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8'); assert(t.includes(app.match(/SITE = '([^']+)'/)[1] + f) && part.includes(`'${f}'`)); } });
+test('programmes de détection : rien de risqué, rien de personnel', () => {
+  const ps = readFileSync(new URL('./detecter.ps1', import.meta.url), 'utf8'), sh = readFileSync(new URL('./detecter.sh', import.meta.url), 'utf8');
+  assert(/^[\x00-\x7f]*$/.test(ps), 'detecter.ps1 doit rester en ASCII'); assert(!/^\s*exit\b/m.test(ps));
+  const code = t => t.replace(/^\s*#.*$/gm, '');
+  for (const t of [code(ps), code(sh)]) assert(!/serialnumber|serial_number|uuid|computername|username|hostname|whoami|macaddress|baseboard|board_name|product_name|\bsudo\b|runas|invoke-webrequest|invoke-restmethod|\bcurl\b|\bwget\b|out-file|set-content|add-type/i.test(t));
+  for (const l of ps.match(/^.*Get-CimInstance.*$/gm)) assert(/-Property /.test(l), l); });
+if (process.platform === 'linux') test('detecter.sh : de bout en bout sur un faux PC', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'detecter-')), put = (p, t) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), t, { mode: 0o755 }); };
+  try {
+    const port = (p, speed, width) => { put(`${p}/max_link_speed`, `${speed} GT/s PCIe\n`); put(`${p}/max_link_width`, `${width}\n`); put(`${p}/current_link_speed`, '2.5 GT/s PCIe\n'); };
+    const pci = (path, cls, vendor, device) => { put(`${path}/class`, `${cls}\n`); put(`${path}/vendor`, `${vendor}\n`); put(`${path}/device`, `${device}\n`); mkdirSync(join(dir, 'sys/bus/pci/devices'), { recursive: true }); symlinkSync(join(dir, path), join(dir, 'sys/bus/pci/devices', path.split('/').at(-1))); };
+    const top = 'sys/devices/pci0000:00';
+    port(`${top}/0000:00:01.0`, '16.0', 16); port(`${top}/0000:00:01.0/0000:01:00.0`, '16.0', 16); pci(`${top}/0000:00:01.0/0000:01:00.0`, '0x030000', '0x10de', '0x2204');
+    port(`${top}/0000:00:02.0`, '8.0', 4); port(`${top}/0000:00:02.0/0000:0a:00.0`, '16.0', 16); pci(`${top}/0000:00:02.0/0000:0a:00.0`, '0x030000', '0x1002', '0x73bf'); put(`${top}/0000:00:02.0/0000:0a:00.0/mem_info_vram_total`, '17163091968\n');
+    pci(`${top}/0000:00:03.0`, '0x030000', '0x1a03', '0x2000'); // puce d'affichage de serveur
+    port(`${top}/0000:00:04.0`, '16.0', 4); mkdirSync(join(dir, 'sys/class/nvme/nvme0'), { recursive: true }); symlinkSync(join(dir, `${top}/0000:00:04.0`), join(dir, 'sys/class/nvme/nvme0/device'));
+    put('sys/class/dmi/id/chassis_type', '3\n'); put('sys/devices/system/cpu/cpu0/cpufreq/base_frequency', '3600000\n');
+    put('proc/cpuinfo', [0, 0, 1, 1].map((core, i) => `processor\t: ${i}\nmodel name\t: Intel(R) Core(TM) i7-12700K\nphysical id\t: 0\ncore id\t\t: ${core}\nflags\t\t: fpu avx avx2\n`).join('\n'));
+    put('proc/meminfo', 'MemTotal:       32700000 kB\n'); put('proc/version', 'Linux version 6.1\n'); put('oui', 'o\n');
+    put('bin/nvidia-smi', '#!/bin/sh\necho "00000000:01:00.0, 24576, 4, 16, NVIDIA GeForce RTX 3090"\n');
+    put('bin/lspci', '#!/bin/sh\necho \'0a:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]" -rc1 "x" "y"\'\n');
+    put('bin/udevadm', `#!/bin/sh\nprintf '%s\\n' MEMORY_ARRAY_MAX_CAPACITY=137438953472 MEMORY_DEVICE_0_SIZE=17179869184 MEMORY_DEVICE_0_TYPE=DDR5 'MEMORY_DEVICE_0_TYPE_DETAIL=Synchronous Unbuffered (Unregistered)' MEMORY_DEVICE_0_SPEED_MTS=6400 MEMORY_DEVICE_0_CONFIGURED_SPEED_MTS=5600 MEMORY_DEVICE_0_SERIAL_NUMBER=SECRET MEMORY_DEVICE_1_PRESENT=0 MEMORY_DEVICE_1_TYPE=Unknown MEMORY_DEVICE_2_SIZE=17179869184 MEMORY_DEVICE_2_TYPE=DDR5 MEMORY_DEVICE_2_CONFIGURED_SPEED_MTS=5600 MEMORY_ARRAY_NUM_DEVICES=4\n`);
+    const script = (answer = 'oui') => readFileSync(new URL('./detecter.sh', import.meta.url), 'utf8').replace('SYS=/sys', `SYS='${dir}/sys'`).replace('PROC=/proc', `PROC='${dir}/proc'`).replaceAll('/dev/tty', `'${join(dir, answer)}'`).replaceAll('/usr/share/libdrm', join(dir, 'libdrm'));
+    const run = input => execFileSync('sh', { input, encoding: 'utf8', env: { PATH: `${dir}/bin:${process.env.PATH}` } });
+    const go = () => { const out = run(script()), r = D.read(out.match(/https:\S+#pc=\S+/)[0]); assert(r.ok, String(r.errors)); assert(!out.includes('SECRET')); return { out, data: r.data }; };
+    const { data, out } = go();
+    assert.deepEqual(data, { v: 1, laptop: false, gpus: [{ n: 1, name: 'AMD Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]', mem: 15.98, gen: 3, lanes: 4 }, { n: 1, name: 'NVIDIA GeForce RTX 3090', mem: 24, gen: 4, lanes: 16 }],
+      cpu: { name: 'Intel(R) Core(TM) i7-12700K', cores: 2, ghz: 3.6, sockets: 1, isa: 32 }, ram: { gib: 32, mts: 5600, type: 'DDR5', sticks: 2, slots: 4, max: 128, server: false }, ssds: [{ n: 1, bus: 'nvme', gen: 4, lanes: 4 }] });
+    assert(!/sans droits administrateur \(/.test(out));
+    put('libdrm/amdgpu.ids', '# List\n1.0.0\n73BF,\tC1,\tAMD Radeon RX 6800 XT\n'); put(`${top}/0000:00:02.0/0000:0a:00.0/revision`, '0xc1\n'); assert.equal(D.match(go().data.gpus[0].name, 15.98).gpu.name, 'RX 6800 XT');
+    // nvidia-smi en panne, et aucune fiche des barrettes : le nom vient de lspci, le débit reste inconnu, et le programme le dit.
+    put('bin/nvidia-smi', '#!/bin/sh\necho "NVIDIA-SMI has failed"\nexit 9\n'); put('bin/udevadm', '#!/bin/sh\nexit 1\n'); put('bin/lspci', '#!/bin/sh\nexit 1\n');
+    const poor = go(); assert.deepEqual(poor.data.gpus.map(g => g.name).sort(), ['AMD Radeon RX 6800 XT', 'NVIDIA inconnue (2204)']); assert.deepEqual([poor.data.ram.gib, poor.data.ram.mts, poor.data.ram.slots], [31.19, null, null]); assert(/sans droits administrateur \(/.test(poor.out));
+    put('proc/version', 'Linux version 5.15-microsoft-standard-WSL2\n'); const wsl = go(); assert.equal(wsl.data.ram, null); assert.equal(wsl.data.ssds, null); assert(/WSL/.test(wsl.out));
+    put('non', '\n'); const no = run(script('non')); assert(/Rien n’a été lu/.test(no) && !no.includes('#pc=')); // non par défaut
+  } finally { rmSync(dir, { recursive: true, force: true }); } });
 console.log('\nExemples (tok/s) et temps du classement complet :');
 for (const c of [[['RTX 5090', 1]], [['RTX 3090', 1]], [['RTX 3090', 2]], [['RTX 3090', 4]], [['RX 7900 XTX', 1]], [['RTX 4060', 1]], [['GTX 1080 Ti', 1]], [['GTX 980', 2]], [], [['RTX 5090', 4]]]) {
   const r = solve(cfg(c)); console.log('  ' + c.map(([n, q]) => q + 'x ' + n).join('+'), r.tps.toFixed(1), 'prompt ' + r.prefill.tps.toFixed(0) + ' (' + r.prefill.limit + ')', r.best.mode, 'k=' + r.best.k, 'lien ' + (r.best.linkTime * 1e3).toFixed(2) + 'ms'); }

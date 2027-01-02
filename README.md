@@ -1,8 +1,14 @@
-# Vitesse maximale théorique d’un LLM
+# Config LLM : quel PC pour quel modèle ?
 
-Calculateur web : il donne la vitesse de génération maximale d’un modèle selon la configuration du PC. Le moteur est supposé parfait, seuls les composants limitent.
+Calculez la vitesse maximale d’un modèle de langage (LLM) sur votre PC, comparez les cartes graphiques d’occasion selon leur prix, et mesurez la vitesse réelle de votre moteur.
 
 **Page : https://alaneo974.github.io/calcul-vitesse-llm/**
+
+La page a trois onglets :
+
+- **Vitesse théorique** : le maximum permis par les composants, avec un moteur parfait. Aucune estimation de vitesse réaliste ici.
+- **Cartes graphiques et prix** : vitesse selon le prix d’occasion, de 1 à 4 cartes.
+- **Vitesse réelle** : la mesure de votre moteur, comparée au maximum théorique.
 
 - 5 modèles, avec toutes leurs quantifications GGUF (de 1 à 16 bits) : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano, Muse Glimmer 1.5 30B
 - 101 cartes PCIe NVIDIA et AMD à refroidissement actif, d’au moins 400 Go/s, multi-GPU et ponts compris
@@ -13,7 +19,8 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 - Décodage spéculatif toujours calculé : tête MTP ou DFlash 2 (le plus rapide est utilisé), selon le type de texte
 - Comparaison de deux configurations
 - Mesures réelles : fichier `mesures.json` ([format](MESURES.md)), import d’un fichier local, et connecteur vers llama.cpp, Ollama ou une API compatible OpenAI
-- Vitesse réaliste avec un niveau de confiance, aussi dans le graphique vitesse / prix et les meilleurs achats
+- Détection du PC : un petit programme lit les composants, avec votre accord, et remplit la configuration. Rien n’est envoyé sur internet.
+- Vitesse réaliste avec un niveau de confiance, au choix dans le graphique de l’onglet « Cartes graphiques et prix » (elle n’est plus dans l’onglet Vitesse théorique, ni dans les meilleurs achats).
 
 ## Principe
 
@@ -21,7 +28,7 @@ Pour chaque composant : `temps = max(octets lus ÷ bande passante, opérations �
 Les temps de la VRAM, de la RAM et du SSD s’additionnent, selon les poids rangés dans chacun. Les cartes entre elles, et la carte avec la RAM pour les experts, peuvent travailler en même temps si c’est plus rapide, couche par couche. Le SSD compte pour 80 % de son débit annoncé, d’après des mesures. On ajoute les échanges entre composants.
 Un optimiseur linéaire cherche la répartition la plus rapide. C’est un plafond, pas une prévision.
 
-Pour les modèles mesurés, la page donne aussi une vitesse réaliste : la part du maximum atteinte par de vrais moteurs, en 4 bits, poids en VRAM.
+Pour les modèles mesurés, la page donne aussi une vitesse réaliste, dans l’onglet « Cartes graphiques et prix » : la part du maximum atteinte par de vrais moteurs, en 4 bits, poids en VRAM.
 
 | Avec brouillon | Conversation | Code | JSON |
 |---|---|---|---|
@@ -44,6 +51,7 @@ Sans mesure, les valeurs ci-dessus s’appliquent. Avec des mesures (`mesures.js
 ## Fichiers
 
 - `index.html`, `app.js` : la page
+- `detection.js` : lecture de la configuration détectée ; `detecter.ps1` (Windows), `detecter.sh` (Linux) : les programmes qui lisent les composants
 - `engine.js` : le calcul
 - `mesures.js` : contrôle des mesures et vitesse réaliste ; `mesures.json`, `MESURES.md`
 - `connecteur.js` : mesure d’un moteur local

@@ -44,7 +44,7 @@
   let S = P.sets[P.cur], view = 'calc'; // view : onglet affiché
   /* Mesures : celles du site (mesures.json), ou un fichier importé, gardé en mémoire seulement. */
   let site = null, data = MESURES.empty(new Date().toISOString().slice(0, 10)), analysed = [], origin = 'site', siteError = [];
-  // kind : vitesse des graphiques d'achat ('max' ou 'real') ; engine : moteur choisi pour la vitesse réaliste ('' : automatique, '-' : aucun).
+  // kind : vitesse du graphique des cartes ('max' ou 'real') ; engine : moteur choisi pour la vitesse réaliste ('' : automatique, '-' : aucun).
   const PREF = KEY + '-real';
   let pref = { kind: 'max', engine: '' };
   try { pref = { ...pref, ...JSON.parse(localStorage.getItem(PREF)) }; } catch { /* stockage indisponible */ }
@@ -121,7 +121,7 @@
   $('ramP').addEventListener('change', () => { if ($('ramP').value) { S.mts = +$('ramP').value; fit(S, boardOf(S)); $('mts').value = S.mts; render(); } });
 
   const NAMES = ['A', 'B'];
-  function edit(i) { P.cur = i; S = P.sets[i]; fillForm(); render(); }
+  function edit(i) { P.cur = i; S = P.sets[i]; fillForm(); render(); drawDetected(); }
   $('cmpOn').addEventListener('click', () => {
     P.on = !P.on;
     if (P.on && P.sets.length < 2) P.sets.push(structuredClone(P.sets[0]));
@@ -290,18 +290,13 @@
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
-      const real = realOf(cfg, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
-      const realFull = w.at ? realOf({ ...cfg, ctx: w.ctx }, full, S.text) : null;
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
-        ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b> <span class="level ${real.level}">${LEVELS[real.level]}</span></p>
-        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum${real.engine ? ' à brouillon égal' : ''}, <span id="basis"></span></p>` : ''}
+        <p class="hint">Un moteur parfait, une seule conversation : seuls les composants limitent la génération.</p>
         <div class="facts"><div><b>${r.draft ? draftName(r) : 'Aucun'}</b><span>décodage spéculatif</span></div>
         <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein principal</span></div>
-        <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt, au maximum</span></div>
-        ${real?.read ? `<div><b>${span(real.read.speed, v => fmt(v, 0))} tokens/s</b><span>lecture réaliste, contexte court</span></div>` : ''}</div>`;
-      if (real) $('basis').textContent = real.basis; // contient des noms de moteurs venus d'un fichier : texte seulement
-      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).${realFull ? ` Vitesse réaliste à ${num(w.ctx)} tokens : ${span(realFull.speed, speed)} tokens/s (${LEVELS[realFull.level]}).` : ''}</p>
+        <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt, au maximum</span></div></div>`;
+      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
         <div class="facts"><div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
         <div><b>${full.prefill.limit}</b><span>frein à la lecture du prompt</span></div></div>
         <div class="facts"><div><b>${fmt(b.time * 1000 / r.tokens, 2)} ms</b><span>par token</span></div>
@@ -491,9 +486,9 @@
     return ways;
   }
   const solved = new Map(); // vitesses déjà calculées : changer de budget, de filtre ou de largeur est immédiat
-  /* { tps, level, range } : le maximum, ou la vitesse réaliste (valeur du milieu, avec sa fourchette et son niveau de confiance). */
-  function speedOf(cfg) {
-    const real = pref.kind === 'real', key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v)) + (real ? ' r' : '');
+  /* { tps, level, range } : le maximum, ou, si real (graphique des cartes), la vitesse réaliste (valeur du milieu, avec sa fourchette et son niveau de confiance). */
+  function speedOf(cfg, real = false) {
+    const key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v)) + (real ? ' r' : '');
     if (!solved.has(key)) {
       if (solved.size > 3000) solved.clear();
       const r = solve(cfg), e = real && r.ok ? realOf(cfg, r, cfg.text) : null;
@@ -529,7 +524,7 @@
       for (const way of bridgeWays(gpus)) items.push({ g, n, up, way, link: n > 1 ? way.link : !!PRICES.bridgeOf(g.name), price: p ? p.price * n + up.price + way.price : null, cfg: config(gpus, { ...S, ...up.set, bridge: way.bridge }) });
     }
     let next = performance.now() + 700;
-    chunks(market, items, x => ({ ...x, ...speedOf(x.cfg) }), (n, list) => {
+    chunks(market, items, x => ({ ...x, ...speedOf(x.cfg, pref.kind === 'real') }), (n, list) => {
       if (performance.now() > next) { speeds = list; drawMarket(); next = performance.now() + 1500; }
       $('mktState').textContent = `Calcul en cours : ${n} choix sur ${items.length}`;
     }, list => { speeds = list; drawMarket(); });
@@ -581,7 +576,7 @@
   function buy() {
     clearTimeout(buy.t);
     if (!$('sensBox').open || $('sensCard').hidden || view !== 'calc') return;
-    const budget = +$('budget').value, own = cards(S), now = speedOf(config(own, S)), base = now.tps, items = [];
+    const budget = +$('budget').value, own = cards(S), base = speedOf(config(own, S)).tps, items = [];
     const resale = own.every(({ gpu }) => priceOf(gpu)) ? own.reduce((s, { gpu, count }) => s + priceOf(gpu).price * count, 0) : null;
     const put = (kind, name, cost, cfg, sure = true, text = '', rare = false) => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure, rare, more: text }); };
     const board = boardOf(S), moves = boardMoves(), room = roomFor(moves);
@@ -617,7 +612,7 @@
       const cost = p => (p.cost < 0 ? `${euro(-p.cost)} récupérés` : euro(p.cost));
       const doubt = p => (p.rare ? ', pont rare' : '') + (p.sure ? '' : ', prix peu sûr');
       const pts = list.filter(p => p.tps > base * 1.005).map(p => ({ ...p, x: Math.max(0, p.cost), y: p.tps, color: BUY[p.kind][1], shape: BUY[p.kind][2],
-        text: verb[p.kind] + (p.more || p.name), tip: `${verb[p.kind]}${p.more || p.name} : ${speed(p.tps)} tokens/s${levelNote(p)} (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
+        text: verb[p.kind] + (p.more || p.name), tip: `${verb[p.kind]}${p.more || p.name} : ${speed(p.tps)} tokens/s (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
       if (!pts.length && busy) { $('buySay').textContent = busy; return; }
       if (!pts.length) { $('buySay').textContent = 'Aucun achat dans ce budget n’accélère cette configuration.'; $('buy').innerHTML = $('buyTable').innerHTML = ''; return; }
       // La ligne ne garde que les paliers d'au moins 2 %, pour ne pas payer plus cher un gain invisible.
@@ -625,30 +620,29 @@
       const value = best.reduce((a, p) => (worth(p) > worth(a) ? p : a)), fastest = best[best.length - 1];
       for (const p of pts) { p.dim = !on.has(p); p.rank = p.dim ? 1e6 - p.y : -p.y; }
       $('buySay').innerHTML = `Meilleur rapport gain/prix : <b>${value.text}</b>, +${fmt((value.y / base - 1) * 100, 0)} % (${cost(value)}${doubt(value)}).${fastest === value ? '' : ` Le plus rapide dans ce budget : <b>${fastest.text}</b>, +${fmt((fastest.y / base - 1) * 100, 0)} % (${cost(fastest)}${doubt(fastest)}).`}${busy ? ` <span class="sub">${busy}</span>` : ''}`;
-      scatter($('buy'), [...pts.filter(p => p.dim).map(p => ({ ...p, name: '' })), ...pts.filter(p => !p.dim), { ...start, color: 'var(--ink)', shape: 'circle', name: 'Actuel', level: now.level, rank: -Infinity, tip: `Configuration actuelle : ${speed(base)} tokens/s${levelNote(now)}` }],
+      scatter($('buy'), [...pts.filter(p => p.dim).map(p => ({ ...p, name: '' })), ...pts.filter(p => !p.dim), { ...start, color: 'var(--ink)', shape: 'circle', name: 'Actuel', rank: -Infinity, tip: `Configuration actuelle : ${speed(base)} tokens/s` }],
         { label: 'Vitesse obtenue selon le prix de l’achat', H: 360, line: [start, ...best], xTitle: 'Prix de l’achat d’occasion (€)' });
-      $('buyTable').innerHTML = `<thead><tr><th>Meilleurs achats</th><th class="n">Prix</th><th class="n">Tokens/s</th>${pref.kind === 'real' ? '<th>Confiance</th>' : ''}<th class="n">Gain</th></tr></thead><tbody>`
-        + best.map(p => `<tr class="${p === value ? 'on' : ''}"><td style="white-space:normal">${p.text}</td><td class="n">${cost(p)}${doubt(p)}</td><td class="n">${speed(p.y)}</td>${levelCell(p)}<td class="n">+${fmt((p.y / base - 1) * 100, 0)} %</td></tr>`).join('') + '</tbody>';
+      $('buyTable').innerHTML = `<thead><tr><th>Meilleurs achats</th><th class="n">Prix</th><th class="n">Tokens/s</th><th class="n">Gain</th></tr></thead><tbody>`
+        + best.map(p => `<tr class="${p === value ? 'on' : ''}"><td style="white-space:normal">${p.text}</td><td class="n">${cost(p)}${doubt(p)}</td><td class="n">${speed(p.y)}</td><td class="n">+${fmt((p.y / base - 1) * 100, 0)} %</td></tr>`).join('') + '</tbody>';
     };
     chunks(buy, items, x => ({ ...x, ...speedOf(x.cfg) }), (n, out) => { if (performance.now() > next) { draw(out, `Calcul en cours : ${n} achats sur ${items.length}.`); next = performance.now() + 700; } }, list => draw(list));
   }
   $('sensBox').addEventListener('toggle', buy); $('budget').addEventListener('change', buy); $('buyMax').addEventListener('change', buy);
   addEventListener('resize', () => { clearTimeout(scatter.t); scatter.t = setTimeout(() => { drawMarket(); buy(); }, 200); });
 
-  /* ---- Vitesse des graphiques d'achat, et moteur de référence ---- */
-  const speedPicks = [...document.querySelectorAll('select.speedKind')];
+  /* ---- Vitesse du graphique des cartes, et moteur de référence ---- */
   function fillSpeed() {
-    for (const el of speedPicks) el.value = pref.kind;
+    $('mktSpeed').value = pref.kind;
     const names = MESURES.engines(analysed, model()), el = $('engine');
     el.replaceChildren(...[['', 'Automatique'], ...names.map(n => [n, n]), ['-', 'Valeurs du calculateur, sans les mesures']].map(([v, t]) => new Option(t, v)));
     if (![...el.options].some(o => o.value === pref.engine)) pref.engine = '';
     el.value = pref.engine;
-    $('engineBox').hidden = !names.length;
+    $('engineBox').hidden = pref.kind !== 'real' || !names.length;
   }
-  for (const el of speedPicks) el.addEventListener('change', () => { pref.kind = el.value; savePref(); fillSpeed(); render(); });
+  $('mktSpeed').addEventListener('change', () => { pref.kind = $('mktSpeed').value; savePref(); fillSpeed(); render(); });
   $('engine').addEventListener('change', () => { pref.engine = $('engine').value; savePref(); solved.clear(); render(); });
 
-  /* ---- Mes mesures ---- */
+  /* ---- Vitesse réelle : les mesures ---- */
   const errors = list => { $('mesErr').replaceChildren(...list.map(t => { const p = document.createElement('p'); p.className = 'err'; p.textContent = t; return p; })); };
   function drawMeasures() {
     const n = data.mesures.length, good = analysed.filter(a => a.ok).length;
@@ -714,6 +708,82 @@
     } finally { running = null; $('cxRun').textContent = 'Mesurer'; }
   });
 
+  /* ---- Détection du PC ----
+   * Les données viennent d'un lien que n'importe qui peut fabriquer : textContent seulement, et rien n'est appliqué sans un clic. */
+  const SITE = 'https://alaneo974.github.io/calcul-vitesse-llm/', CODE = 'https://github.com/alaneo974/calcul-vitesse-llm/blob/main/';
+  const SYSTEMS = { windows: ['detecter.ps1', f => `irm ${SITE}${f} | iex`, 'Ouvrez PowerShell : menu Démarrer, tapez « PowerShell », puis Entrée.'],
+    linux: ['detecter.sh', f => `curl -fsSL ${SITE}${f} | sh`, 'Ouvrez un terminal.'] };
+  let detected = null; // { data, choices, result } ; result : après l'application
+  const detSay = (t, bad = false) => { $('detSay').textContent = t; $('detSay').className = bad ? 'err' : 'hint'; };
+  const agent = navigator.userAgent, here = /Windows NT/.test(agent) ? 'windows' : /Linux|X11/.test(agent) && !/Android/.test(agent) ? 'linux' : '';
+  function pickSystem(os) {
+    const [file, command, where] = SYSTEMS[os];
+    for (const el of document.getElementsByName('detOs')) el.checked = el.value === os;
+    $('detWhere').textContent = where; $('detCmd').textContent = command(file); $('detCode').href = CODE + file; $('detCopy').textContent = 'Copier la commande';
+  }
+  for (const el of document.getElementsByName('detOs')) el.addEventListener('change', () => pickSystem(el.value));
+  pickSystem(here || 'windows'); $('detOther').hidden = !!here;
+  const openSteps = on => { $('detSteps').hidden = !on; $('detOpen').setAttribute('aria-expanded', on); };
+  $('detOpen').addEventListener('click', () => openSteps($('detSteps').hidden));
+  $('detCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('detCmd').textContent); $('detCopy').textContent = 'Commande copiée'; detSay('Commande copiée.'); }
+    catch { getSelection().selectAllChildren($('detCmd')); detSay('Copie impossible ici. La commande est sélectionnée : copiez-la avec Ctrl + C.'); }
+  });
+  /* Récapitulatif : avant l'application, ce qui sera rempli dans la configuration en cours ; après, ce qui reste à vérifier. */
+  function drawDetected() {
+    $('detBox').hidden = !detected; $('detOpen').hidden = !!detected;
+    if (!detected) return;
+    const after = detected.result, r = after || DETECTION.apply(detected.data, S, detected.choices), any = r.done.length || r.ask.length, name = P.on ? `configuration ${NAMES[P.cur]}` : 'configuration';
+    const fill = (el, list) => { el.replaceChildren(...list.map(t => { const li = document.createElement('li'); li.textContent = t; return li; })); el.parentNode.hidden = !list.length; };
+    if (!after) { $('detTitle').textContent = any ? 'Composants trouvés' : 'Aucun composant trouvé';
+      $('detTarget').textContent = any ? `La ${name} sera remplacée. Ce qui n’a pas été trouvé garde son réglage actuel. Le modèle ne change pas.` : 'La configuration ne change pas.'; }
+    $('detDoneT').textContent = after ? 'Rempli' : 'Sera rempli';
+    fill($('detDone'), r.done); fill($('detMissing'), r.missing);
+    $('detAsk').hidden = $('detApply').hidden = !!after || !any;
+    $('detClose').textContent = after || !any ? 'Fermer' : 'Annuler';
+  }
+  /* Une question par carte incertaine. */
+  function askCards() {
+    const ask = DETECTION.apply(detected.data, S).ask;
+    $('detAsk').replaceChildren(...ask.map(({ key, name: card, mem, candidates }, i) => {
+      const box = document.createElement('div'), label = document.createElement('label'), el = document.createElement('select'), same = ask.filter(a => a.name === card);
+      el.id = label.htmlFor = `detAsk${i}`;
+      label.textContent = `Quelle est cette carte ? ${card}${mem ? `, ${num(Math.round(mem * 10) / 10)} Go` : ''}${same.length > 1 ? ` (${same.findIndex(a => a.key === key) + 1} sur ${same.length})` : ''}`;
+      el.replaceChildren(new Option('Ne pas ajouter', ''), ...candidates.map(g => new Option(`${g.name} : ${g.mem} Go, ${fmt(g.bw, 0)} Go/s`, g.id)));
+      el.addEventListener('change', () => { detected.choices[key] = el.value; drawDetected(); detSay(el.value ? `${byId[el.value].name} : sera ajoutée.` : 'Cette carte ne sera pas ajoutée.'); });
+      box.append(label, el); return box;
+    }));
+  }
+  function receive(text) {
+    const r = DETECTION.read(text);
+    if (!r.ok) { detected = null; drawDetected(); detSay(r.errors.join(' '), true); $('detCard').scrollIntoView({ block: 'nearest' }); return false; }
+    detected = { data: r.data, choices: {}, result: null };
+    detSay(''); openSteps(false); askCards(); drawDetected(); $('detTitle').focus({ preventScroll: true }); $('detCard').scrollIntoView();
+    return true;
+  }
+  const readPaste = () => { if (receive($('detPaste').value)) $('detPaste').value = ''; };
+  $('detRead').addEventListener('click', readPaste);
+  $('detPaste').addEventListener('keydown', e => { if (e.key === 'Enter') readPaste(); });
+  $('detApply').addEventListener('click', () => {
+    const r = detected.result = DETECTION.apply(detected.data, S, detected.choices);
+    S = P.sets[P.cur] = clean(r.set); fillForm(); render();
+    $('detTitle').textContent = P.on ? `Configuration ${NAMES[P.cur]} remplie` : 'Configuration remplie';
+    $('detTarget').textContent = 'Vous pouvez tout corriger dans les cadres ci-dessous.';
+    detSay(''); drawDetected(); $('detTitle').focus();
+  });
+  $('detClose').addEventListener('click', () => {
+    const undone = !detected.result && !$('detApply').hidden;
+    detected = null; drawDetected(); detSay(undone ? 'Annulé. La configuration n’a pas changé.' : ''); $('detOpen').focus();
+  });
+  /* Lien ouvert par le programme. Le fragment est effacé aussitôt : il ne reste ni dans l'adresse ni dans l'historique. */
+  function readLink() {
+    const text = location.hash;
+    if (!text.startsWith('#pc=')) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    receive(text);
+  }
+  addEventListener('hashchange', readLink);
+
   /* Onglets : le modèle et le reste de la machine se règlent à gauche dans les trois. */
   const TABS = { calc: ['tabCalc', 'calcPane'], price: ['tabPrice', 'pricePane'], mes: ['tabMes', 'mesPane'] };
   function show(v) {
@@ -746,5 +816,6 @@
   try { const t = localStorage.getItem(KEY + '-tab'); if (t in TABS) first = t; } catch { /* stockage indisponible */ }
   fillSpeed(); drawMeasures();
   show(first);
+  readLink();
   loadSite();
 })();
