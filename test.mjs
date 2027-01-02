@@ -20,18 +20,28 @@ const test = (n, f) => { f(); console.log('ok  ' + n); };
 
 test('la somme des blocs = taille réelle du GGUF (93,661 Go)', () =>
   near(model.file, 93.661335, 1e-5));
-test('4 modèles, uniquement en 3 et 4 bits, tailles = fichiers publiés', () => {
-  const pub = { 'qwen3.8-flash-next': [83.63, 89.46, 93.67, 111.33], 'qwen4-35b-a3b': [28.735, 29.809, 30.881, 32.037, 33.102, 34.176, 35.185, 36.239],
-    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659], 'mistral-5-nano': [41.400, 49.906, 53.383] };
-  assert.equal(new Set(MODELS.map(m => m.id)).size, 24);
+test('5 modèles, toutes les quantifications, tailles = fichiers publiés', () => {
+  const pub = { 'qwen3.8-flash-next': [66.368, 67.996, 70.539, 75.821, 79.57, 83.615, 89.454, 93.661, 111.324, 158.275, 169.154, 188.214, 354.019],
+    'qwen4-35b-a3b': [21.883, 22.973, 23.906, 24.509, 25.529, 26.602, 27.671, 28.811, 29.874, 30.87, 32.026, 33.091, 34.165, 35.174, 36.606, 41.248, 42.367, 43.188, 50.936, 52.2, 59.982, 63.401, 112.8],
+    'qwen3.8-27b': [6.181, 6.718, 7.195, 7.615, 8.412, 9.938, 10.924, 12.03, 13.135, 14.342, 15.347, 16.045, 16.553, 17.53, 17.648, 18.754, 19.86, 20.966, 21.969, 23.076, 24.171, 25.288, 28.035, 29.036, 31.447, 54.647],
+    'mistral-5-nano': [26.741, 38.307, 41.381, 49.887, 53.364, 58.005],
+    'muse-glimmer-1.5-30b': [10.727, 11.495, 12.238, 12.426, 13.111, 13.341, 14.102, 15.666, 15.673, 15.673, 16.346, 19.181, 19.755, 21.764, 26.232, 29.6, 55.712] };
+  assert.equal(new Set(MODELS.map(m => m.id)).size, 85);
+  assert.equal(DEFAULT_MODEL.quant, 'UD-IQ4_XS');
   for (const [f, sizes] of Object.entries(pub)) { const ms = MODELS.filter(m => m.family === f); assert.equal(ms.length, sizes.length);
-    ms.forEach((m, i) => { assert([3, 4].includes(m.bits)); near(m.file, sizes[i], 1.2e-3); }); } });
+    ms.forEach((m, i) => { assert([1, 2, 3, 4, 5, 6, 8, 16].includes(m.bits)); near(m.file, sizes[i], 1.2e-3); }); } });
 const pick = (f, q) => MODELS.find(m => m.family === f && m.quant === q);
 test('Qwen3.8-27B dense : tout est lu à chaque token (à la main)', () => {
   const model = pick('qwen3.8-27b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model }));
   near(r.tps, 1792 / (12.570515 + 0.874086 + 2 * 0.0755 + 8192 * 32768 / 1e9), 1e-6); console.log('    ' + r.tps.toFixed(1) + ' tok/s');
   const big = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model, ctx: 262144 }));
   near(big.tps, 1792 / (12.570515 + 0.874086 + 2 * 0.0755 + 262144 * 32768 / 1e9), 1e-6); }); // cache KV int8 : 16 couches x 4 têtes x 256 x 2 (K+V) x 1 octet
+test('Muse Glimmer 1.5 : fenêtre glissante dans 39 couches, pas de tête MTP (à la main)', () => {
+  const model = pick('muse-glimmer-1.5-30b', 'UD-Q4_K_XL');
+  for (const ctx of [1024, 8192]) {
+    const r = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model, ctx })), kv = (ctx * 13 * 512 + Math.min(ctx, 2048) * 39 * 512) / 1e9;
+    near(r.tps, 1792 / (14.160214 + 0.756468 + kv + 0.756468 / 202048), 1e-6); }
+  for (const text of ['chat', 'code', 'json']) { const r = solve(cfg([['RTX 5090', 1]], { model, text })); assert(r.ok && (!r.draft || r.draft.block)); } });
 test('Qwen4-35B-A3B : 8 experts sur 256 (à la main)', () => {
   const model = pick('qwen4-35b-a3b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { model })), s = r.items.reduce((a, i) => a + i.read, 0);
   near(s, 1.696273 + 0.417178 + 17.448305 * 8 / 256 + 2048 * 10240 / 1e9 + 2 * 0.0315 + 8192 * 320 / 1e9 + 16 * 72 / 1e9, 1e-6);
@@ -171,7 +181,7 @@ test('le pont NVLink aide 2x RTX 3090, est ignoré sur RTX 4090', () => {
 const shared = r => r.best.k > 1 && ['parallel', 'gpuparallel'].includes(r.best.mode);
 test('2 x RX 6800 sans pont : le parallèle rapporte beaucoup avec Qwen3.8-27B, presque rien avec Qwen4-35B', () => {
   const o = { ctx: 4096, ram: { gib: 16, mts: 5600, channels: 4 }, cpu: { tflops: 0.96 }, sys: { vramReserve: 0.5, ramReserve: 12 } };
-  for (const model of MODELS.filter(m => ['qwen3.8-27b', 'qwen4-35b-a3b'].includes(m.family))) {
+  for (const model of MODELS.filter(m => ['qwen3.8-27b', 'qwen4-35b-a3b'].includes(m.family) && (m.bits === 3 || m.bits === 4))) {
     const r = solve(cfg([['RX 6800', 2]], { ...o, model })); const { parallel, chain } = r.multi;
     console.log('    ' + model.id.padEnd(28) + ' parallèle ' + (1 / parallel.time).toFixed(1).padStart(6) + '  chaîne ' + (1 / chain.time).toFixed(1).padStart(6));
     const gain = chain.time / parallel.time; assert(model.family === 'qwen3.8-27b' ? gain > 1.4 && shared(r) : gain > 0.9 && gain < 1.1, model.id + gain); } });
@@ -307,7 +317,7 @@ test('brouillon en bloc : une passe du brouillon, une du modèle (à la main)', 
 test('le brouillon retenu est le plus rapide de tous les choix possibles', () => {
   for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const g of [[], [['RTX 4060', 1]], [['RTX 5090', 1]], [['RX 6800', 2]]]) for (const text of Object.keys(LLM.TEXTS)) {
     const c = cfg(g, { model }), r = solve({ ...c, text }); assert(r.ok && r.tps >= r.plain);
-    if (text === 'code') for (const block of [false, true]) for (let n = 1; n <= (block ? 15 : 7); n++)
+    if (text === 'code') for (const block of [false, true].filter(b => model.accept[text][b ? 'block' : 'mtp'])) for (let n = 1; n <= (block ? 15 : 7); n++)
       assert(solve({ ...c, mtp: { on: true, block, n, accept: LLM.chance(model.accept[text][block ? 'block' : 'mtp']) } }).tps <= r.tps * 1.005, `${model.id} ${block} ${n}`); } });
 test('décodage spéculatif : seules les méthodes cochées servent, et les deux ensemble donnent la plus rapide', () => {
   for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const text of Object.keys(LLM.TEXTS)) {
