@@ -1,6 +1,6 @@
 # Envoyer ses mesures : le format « mesures-llm », version 1
 
-Un fichier `mesures.json` contient des vitesses réellement mesurées. Le calculateur les compare à son maximum théorique, et s’en sert pour donner une vitesse réaliste.
+Un fichier `mesures.json` contient des vitesses réellement mesurées. Le calculateur les compare à son maximum théorique, et s’en sert pour donner la vitesse réaliste du graphique de l’onglet « Cartes graphiques et prix ».
 
 - Le fichier du site est `mesures.json`, à la racine.
 - Dans l’onglet **Mes mesures**, « Importer un fichier » lit le vôtre dans le navigateur. Il n’est envoyé nulle part.
