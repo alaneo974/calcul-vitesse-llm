@@ -66,6 +66,12 @@ a{color:var(--accent)}
 .keys{display:flex;flex-wrap:wrap;gap:8px 22px;margin-bottom:12px}.keys .check{margin:0;align-items:center}.keys .check input{margin:0}
 .keys svg,.legend svg{flex:none;vertical-align:-3px;margin-right:4px}
 .keys fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px}.keys legend{font-size:13px;color:var(--ink2);padding:0;margin-bottom:4px}
+.chips{border:0;margin:0 0 10px;padding:0;display:flex;flex-wrap:wrap;gap:6px}.chips legend{font-size:13px;color:var(--ink2);padding:0;margin-bottom:4px}
+#boardTable td:nth-child(2){white-space:normal;text-align:left;min-width:180px}
+#feat h3{font-size:14px;margin:14px 0 8px;padding-top:12px;border-top:1px solid var(--line)}#feat h3:first-child{border:0;margin-top:0;padding-top:0}
+.chips label{position:relative;margin:0;font-size:14px;color:var(--ink);cursor:pointer}.chips input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.chips span{display:block;min-width:36px;text-align:center;padding:6px 10px;border:1px solid var(--axis);border-radius:7px;background:var(--page);font-variant-numeric:tabular-nums}
+.chips label:hover span{border-color:var(--accent)}.chips input:checked+span{background:var(--soft);border-color:var(--accent);color:var(--accent);font-weight:600}.chips input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
 .plot .pt{stroke:var(--card);stroke-width:2}.plot .ring{fill:none;stroke:var(--ink);stroke-width:1.5}.plot .dim{opacity:.4}.plot .best{fill:none;stroke:var(--ink2);stroke-width:1.5}
 .plot .count{fill:#191919;font-size:12px;font-weight:700}.plot[aria-hidden] .count{fill:var(--card)}.plot .name{fill:var(--ink);font-size:12px}.plot [tabindex]:focus-visible{outline:2px solid var(--accent)}
 .plot+.hint{margin-top:4px}
@@ -106,12 +112,7 @@ a{color:var(--accent)}
   </section>
   <section class="card list">
   <div><details id="boardBox"><summary>Carte mère<span id="boardSum"></span></summary>
-    <label for="board">Modèle</label><select id="board"></select>
-    <div id="cpusBox" style="margin-top:10px"><label for="cpus">Processeurs installés</label><select id="cpus"><option value="1">1</option><option value="2">2</option></select></div>
-    <div class="row" id="pcieRow" style="margin-top:10px">
-      <div><label for="gen">PCIe de la carte mère</label><select id="gen"><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option><option value="5">5.0</option></select></div>
-      <div><label for="lanes">Lignes par carte</label><select id="lanes"><option>1</option><option>4</option><option>8</option><option>16</option></select></div>
-    </div><p class="hint" id="boardInfo"></p>
+    <div id="feat"></div><p class="hint" id="boardInfo"></p>
   </details></div>
   <div><details id="cpuBox"><summary>Processeur<span id="cpuSum"></span></summary>
     <div class="row three">
@@ -210,7 +211,6 @@ a{color:var(--accent)}
     </ul></details>
     <details class="more"><summary>Sources</summary>
     <p class="hint">Sources : configurations officielles et fichiers GGUF d’Unsloth pour <a href="https://huggingface.co/Qwen/Qwen3.8-Flash-Next">Flash-Next</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> (<a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main">GGUF</a>) et <a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> (<a href="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main">GGUF</a>), tableaux de spécifications <a href="https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units">NVIDIA</a> et <a href="https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units">AMD</a>, <a href="https://www.nvidia.com/en-us/design-visualization/desktop-graphics/">gamme RTX PRO</a>.</p>
-    <p class="hint">Cartes mères : fiches des fabricants, dont <a href="https://rog.asus.com/motherboards/rog-strix/rog-strix-b550-i-gaming-model/spec/">B550-I</a>, <a href="https://rog.asus.com/motherboards/rog-strix/rog-strix-b650e-i-gaming-wifi-model/spec/">B650E-I</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/proart/proart-x670e-creator-wifi/techspec/">ProArt X670E</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/workstation/pro-ws-trx50-sage-wifi/">TRX50-SAGE</a>, <a href="https://www.asus.com/us/motherboards-components/motherboards/workstation/pro-ws-wrx90e-sage-se/">WRX90E-SAGE</a>, <a href="https://www.supermicro.com/en/products/motherboard/h12ssl-i">H12SSL-i</a>, <a href="https://www.huananzhi.com/en/list_6/38.html">X99-F8D Plus</a>, et <a href="https://www.guru3d.com/news-story/asus-proart-x570-creator-wifi-motherboard-has-two-thunderbolt-4-ports.html">Guru3D</a> pour la ProArt X570. Les sources se contredisent parfois sur la RAM maximale (B650, X99-F8D Plus) : vérifiez la fiche de votre révision.</p>
     </details>
   </details></div></section>
 </div>
@@ -228,8 +228,9 @@ a{color:var(--accent)}
     <div><details id="srcList"><summary>D’où viennent les prix</summary><ul>
       <li><b>Leboncoin.</b> Prix demandés pour des cartes seules qui fonctionnent. On garde la valeur du milieu. Ils ont été relevés par un moteur de recherche, qui ne donne pas toujours la date des annonces.</li>
       <li><b>eBay.</b> Prix du milieu des ventes conclues, publiés par <a href="https://www.pcprice.watch/gpu-prices">pcprice.watch</a>, <a href="https://gpusold.com/">GPU Sold</a> et <a href="https://easyflip.ai/blog/top-10-graphics-cards-ebay-sold-prices">EasyFlip</a>. Pour les cartes rares, ce sont des prix demandés, moins sûrs : annonces eBay, <a href="https://gpudojo.com/">GPUDojo</a> ou <a href="https://bestvaluegpu.com/">BestValueGPU</a>.</li>
-      <li><b>Cartes mères, processeurs et ponts.</b> Valeur du milieu de quelques annonces, sans ventes vérifiées : ce sont les prix les moins sûrs. La RAM serveur vient des ventes eBay relevées par DimmDeals, au Go.</li>
-      <li><b>Ponts.</b> Vérifiez l’écart entre vos ports : un pont existe en 2, 3 ou 4 emplacements, et le prix change beaucoup. Compatibilités : <a href="https://www.pugetsystems.com/labs/articles/nvidia-nvlink-bridge-compatibility-chart-1330/">tableau de Puget Systems</a>. La Quadro GV100 demande <a href="https://www.nvidia.com/en-us/products/workstations/nvlink-bridges/">deux ponts</a> par paire. Aucun prix trouvé pour la Radeon Pro VII et la Quadro GP100 : à plusieurs, elles sont calculées sans pont.</li>
+      <li><b>Cartes mères.</b> Ce sont des estimations : le prix part d’une carte mère courante, d’après quelques annonces d’occasion, avec un supplément si votre combinaison est peu courante.</li>
+      <li><b>Processeurs et ponts.</b> Valeur du milieu de quelques annonces, sans ventes vérifiées : ce sont des prix peu sûrs. La RAM serveur vient des ventes eBay relevées par DimmDeals, au Go.</li>
+      <li><b>Ponts.</b> Vérifiez l’écart entre vos ports : un pont existe en 2, 3 ou 4 emplacements, et le prix change beaucoup. Compatibilités : <a href="https://www.pugetsystems.com/labs/articles/nvidia-nvlink-bridge-compatibility-chart-1330/">tableau de Puget Systems</a>. La Quadro GV100 demande <a href="https://www.nvidia.com/en-us/products/workstations/nvlink-bridges/">deux ponts</a> par paire. Les ponts des Quadro et de la Radeon Pro VII sont presque introuvables en France : ils ne sont pas proposés. Les autres sont rares.</li>
       <li><b>Prix affiché.</b> La moyenne des deux sites, ou le seul des deux disponible.</li>
       <li><b>Dollars.</b> Beaucoup de prix eBay viennent des États-Unis : ils sont convertis à 1,0695 dollar pour un euro (<a href="https://www.banque-france.fr/fr/statistiques/taux-et-cours/taux-de-change-parites-quotidiennes-2026-12-24">Banque de France, 24 décembre 2026</a>), sans TVA ni douane.</li>
       <li><b>Cartes sans prix.</b> Elles sont citées sous les graphiques, sans estimation.</li>
@@ -238,5 +239,5 @@ a{color:var(--accent)}
 </div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=2"></script><script src="prices.js?v=3"></script><script src="engine.js?v=14"></script><script src="app.js?v=16"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=3"></script><script src="prices.js?v=4"></script><script src="engine.js?v=14"></script><script src="app.js?v=17"></script>
 </body></html>
