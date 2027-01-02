@@ -34,6 +34,6 @@ Sans brouillon : 50 à 85 %. Tous les autres cas (case vide, Qwen3.8-Flash-Next,
 - `index.html`, `app.js` : la page
 - `engine.js` : le calcul
 - `gpus.js` : les cartes
-- `boards.js` : les cartes mères et leurs processeurs
+- `boards.js` : les caractéristiques des cartes mères, leur prix estimé et leurs processeurs
 - `prices.js` : les prix d’occasion
 - `test.mjs` : les tests (`node test.mjs`)
