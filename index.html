@@ -75,6 +75,11 @@ a{color:var(--accent)}
 .plot .pt{stroke:var(--card);stroke-width:2}.plot .ring{fill:none;stroke:var(--ink);stroke-width:1.5}.plot .dim{opacity:.4}.plot .best{fill:none;stroke:var(--ink2);stroke-width:1.5}
 .plot .count{fill:#191919;font-size:12px;font-weight:700}.plot[aria-hidden] .count{fill:var(--card)}.plot .name{fill:var(--ink);font-size:12px}.plot [tabindex]:focus-visible{outline:2px solid var(--accent)}
 .plot+.hint{margin-top:4px}
+.level{display:inline-block;font-size:12px;border:1px solid var(--axis);border-radius:99px;padding:0 8px;color:var(--ink2);white-space:nowrap}.level.mesure{border-color:var(--c-ctx);color:var(--ink)}.level.estimation{border-style:dashed}
+.plot g.proche .pt{fill-opacity:.65}.plot g.estimation .pt{fill-opacity:.25;stroke:var(--ink2);stroke-dasharray:3 2}
+#mesTable td{white-space:pre-line;vertical-align:top}
+input[type=text],input[type=password]{width:100%;height:38px;padding:0 10px;font:inherit;color:var(--ink);background:var(--page);border:1px solid var(--axis);border-radius:7px}
+.buttons{display:flex;flex-wrap:wrap;gap:8px}button:disabled{opacity:.5;cursor:default}
 </style>
 </head>
 <body>
@@ -82,7 +87,7 @@ a{color:var(--accent)}
 <div class="top"><div><h1>Vitesse maximale théorique d’un LLM</h1>
 <p class="sub" style="margin:0">Un moteur parfait, une seule conversation : seuls les composants limitent la génération.</p></div>
 <button id="cmpOn" aria-pressed="false">Comparer deux configurations</button></div>
-<div class="tabs" role="tablist"><button role="tab" id="tabCalc" aria-controls="calcPane">Calculateur</button><button role="tab" id="tabPrice" aria-controls="pricePane">Prix et vitesse des cartes</button></div>
+<div class="tabs" role="tablist"><button role="tab" id="tabCalc" aria-controls="calcPane">Calculateur</button><button role="tab" id="tabPrice" aria-controls="pricePane">Prix et vitesse des cartes</button><button role="tab" id="tabMes" aria-controls="mesPane">Mes mesures</button></div>
 <div class="grid">
 <div class="col">
   <section class="card" id="cmpEdit" hidden><h2>Configuration à modifier</h2>
@@ -92,9 +97,10 @@ a{color:var(--accent)}
     <label for="family">Modèle</label><select id="family" style="margin-bottom:10px"></select>
     <label for="model">Quantification</label><select id="model"></select>
     <div style="margin-top:12px"><label for="text">Type de texte écrit</label><select id="text"></select></div>
+    <div id="engineBox" hidden style="margin-top:12px"><label for="engine">Vitesse réaliste d’après le moteur</label><select id="engine"></select></div>
     <details class="more" id="modelBox"><summary>En savoir plus</summary>
       <p class="hint" id="modelInfo"></p>
-      <p class="hint">Décodage spéculatif : un petit modèle propose des tokens, le grand les vérifie. La tête MTP du modèle et DFlash 2 sont toujours calculés : le plus rapide est utilisé. Plus le texte est prévisible, plus il va vite.</p></details>
+      <p class="hint">Décodage spéculatif : un petit modèle propose des tokens, le grand les vérifie. La tête MTP du modèle, quand il en a une, et DFlash 2 sont toujours calculés : le plus rapide est utilisé. Plus le texte est prévisible, plus il va vite.</p></details>
   </section>
   <section class="card" id="gpuSec"><h2>Cartes graphiques</h2>
     <label for="pick">Carte</label>
@@ -161,7 +167,8 @@ a{color:var(--accent)}
       <h3 style="font-size:15px;margin:20px 0 4px">Le meilleur achat selon le budget</h3>
       <p class="hint" style="margin:0 0 10px">Vitesse obtenue après l’achat d’occasion d’une ou plusieurs cartes identiques, de RAM ou d’une carte mère. Si les ports manquent, le prix comprend une nouvelle carte mère et ce qu’elle impose. La ligne relie les meilleurs achats : aucun autre ne va plus vite pour moins cher.</p>
       <div class="row" style="max-width:460px;margin-bottom:12px"><div><label for="budget">Budget maximum</label><select id="budget"><option value="500">500 €</option><option value="1000">1 000 €</option><option value="2000" selected>2 000 €</option><option value="5000">5 000 €</option><option value="10000">10 000 €</option><option value="40000">Sans limite</option></select></div>
-      <div><label for="buyMax">Cartes achetées (multi-GPU)</label><select id="buyMax"><option value="1">1</option><option value="2" selected>1 ou 2</option><option value="3">1 à 3</option><option value="4">1 à 4</option></select></div></div>
+      <div><label for="buyMax">Cartes achetées (multi-GPU)</label><select id="buyMax"><option value="1">1</option><option value="2" selected>1 ou 2</option><option value="3">1 à 3</option><option value="4">1 à 4</option></select></div>
+      <div><label for="buySpeed">Vitesse classée</label><select id="buySpeed" class="speedKind"><option value="max">Vitesse maximale</option><option value="real">Vitesse réaliste</option></select></div></div>
       <div class="legend" id="buyKeys"></div><p id="buySay" aria-live="polite"></p><div id="buy" class="plot"></div>
       <div class="scroll"><table id="buyTable"></table></div><p class="hint" id="buyNote"></p></details></div>
     <div id="modeCard"><details id="modeBox"><summary>Façons de répartir le calcul<span id="modeSum"></span></summary><div class="scroll"><table id="modes"></table></div>
@@ -204,19 +211,27 @@ a{color:var(--accent)}
       <li><b>Ports de la carte mère.</b> Chaque carte prend un port, la plus rapide sur le meilleur. Sur beaucoup de cartes mères, le premier port passe de 16 à 8 lignes dès qu’une deuxième carte est posée. Avec deux sockets, chaque processeur alimente ses propres ports : sans le second, <a href="https://oldrigrevive.com/lga-2011-3/motherboards/huananzhi-x99-f8d-plus/">une partie des ports est éteinte</a>. Le ralentissement des échanges entre les deux processeurs n’est pas compté.</li>
       <li><b>Pont.</b> Il relie deux cartes identiques compatibles et rend leurs échanges presque gratuits, donc le parallèle presque toujours rentable. Avec plus de deux cartes, chaque paire pontée peut travailler en parallèle, et les paires se suivent à la chaîne.</li>
     </ul></details>
+    <details class="more"><summary>Vitesse réaliste</summary><ul>
+      <li><b>Sans mesure importée.</b> La part du maximum atteinte par les quelques mesures intégrées au calculateur.</li>
+      <li><b>Avec des mesures.</b> Dans l’ordre : la même configuration, le même modèle sur un autre matériel, un modèle proche, puis la fourchette générale. La part suit la taille du contexte, et les moteurs ne sont jamais mélangés.</li>
+      <li><b>Niveaux.</b> « Mesuré » : même modèle, quantification, cartes, placement, type de texte, et contexte à moins d’un facteur 2. « Proche d’une mesure » : un de ces points diffère, sur des cartes de la même génération. « Estimation » : le reste.</li>
+      <li><b>Pourquoi un simple pourcentage.</b> Un modèle séparant mémoire, calcul, temps fixe et échanges a été essayé. Il faisait mieux sur dix relevés publics, mais bien moins bien sur des mesures d’une autre machine : il n’est pas utilisé (voir <code>etude.mjs</code>).</li>
+    </ul></details>
     <details class="more"><summary>Limites</summary><ul>
       <li><b>En pratique, on est loin en dessous.</b> Un plafond théorique n’est pas une prévision : les meilleures mesures de la communauté comparées ici atteignent 25 à 85 % de ce plafond en génération sans brouillon, moins de 50 % en lecture du prompt.</li>
       <li><b>Limite connue.</b> En JSON, quand Mistral 5 Nano déborde en RAM, un moteur dépasse encore ce calcul : <a href="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt">Basalt</a> annonce jusqu’à 1 700 tokens/s en JSON sur une RTX 5090. Cause probable : les tokens vérifiés ensemble réutilisent souvent les mêmes experts, alors que le calcul les suppose indépendants.</li>
       <li><b>Non pris en compte.</b> Compatibilité logicielle, requêtes simultanées, températures, baisse de fréquence en charge. Les ports sont comptés un par carte : une carte épaisse peut en couvrir deux, et demander une rallonge PCIe (riser).</li>
     </ul></details>
     <details class="more"><summary>Sources</summary>
-    <p class="hint">Sources : configurations officielles et fichiers GGUF d’Unsloth pour <a href="https://huggingface.co/Qwen/Qwen3.8-Flash-Next">Flash-Next</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> (<a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main">GGUF</a>) et <a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> (<a href="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5</a> (<a href="https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/main">GGUF</a>, <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/main">INT4 de Meta</a>), tableaux de spécifications <a href="https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units">NVIDIA</a> et <a href="https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units">AMD</a>, <a href="https://www.nvidia.com/en-us/design-visualization/desktop-graphics/">gamme RTX PRO</a>.</p>
+    <p class="hint">Sources : configurations officielles et fichiers GGUF d’Unsloth pour <a href="https://huggingface.co/Qwen/Qwen3.8-Flash-Next">Flash-Next</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> (<a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> (<a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main">GGUF</a>) et <a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> (<a href="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main">GGUF</a>), <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5</a> (<a href="https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/main">GGUF</a>, <a href="https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/tree/main">GSQ d’ISTA-DASLab</a>, <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/main">INT4 de Meta</a>), tableaux de spécifications <a href="https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units">NVIDIA</a> et <a href="https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units">AMD</a>, <a href="https://www.nvidia.com/en-us/design-visualization/desktop-graphics/">gamme RTX PRO</a>.</p>
     </details>
   </details></div></section>
 </div>
 <div class="col res" id="pricePane" role="tabpanel" aria-labelledby="tabPrice" hidden>
   <section class="card"><h2>Vitesse selon le prix d’occasion</h2>
     <p id="mktSay"></p>
+    <div style="max-width:300px;margin-bottom:12px"><label for="mktSpeed">Vitesse classée</label><select id="mktSpeed" class="speedKind"><option value="max">Vitesse maximale</option><option value="real">Vitesse réaliste</option></select></div>
+    <p class="hint" style="margin:0 0 10px">En vitesse réaliste, un point plein est mesuré, pâli s’il est proche d’une mesure, en pointillés s’il est estimé. Le point est placé au milieu de la fourchette : entre des estimations, le classement est peu sûr.</p>
     <div class="keys" id="mktKeys"></div>
     <p class="hint" id="mktState" aria-live="polite"></p></section>
   <div id="mkt" class="col"></div>
@@ -237,7 +252,37 @@ a{color:var(--accent)}
     </ul></details></div>
   </section>
 </div>
+<div class="col res" id="mesPane" role="tabpanel" aria-labelledby="tabMes" hidden>
+  <section class="card"><h2>Mesures utilisées</h2>
+    <p id="mesState" aria-live="polite"></p>
+    <div class="buttons"><button id="mesImport" class="main">Importer un fichier</button><button id="mesBack">Revenir aux mesures du site</button><button id="mesSave">Télécharger mesures.json</button></div>
+    <input type="file" id="mesFile" accept=".json,application/json" hidden>
+    <div id="mesErr" role="alert" style="margin-top:10px"></div>
+    <p class="hint">Un fichier importé reste dans votre navigateur : il n’est envoyé nulle part, et il est oublié au rechargement de la page. Son format est décrit dans <a href="https://github.com/alaneo974/calcul-vitesse-llm/blob/main/MESURES.md">MESURES.md</a>.</p></section>
+  <section class="card"><h2>Mesurer mon moteur</h2>
+    <p class="hint" style="margin:0 0 10px">La page envoie un texte d’essai à votre moteur, sur votre machine ou votre réseau local, quatre fois (la première ne compte pas). Décrivez d’abord à gauche le modèle, la quantification, les cartes et la RAM qu’il utilise : la mesure est rangée avec eux.</p>
+    <div class="row">
+      <div><label for="cxType">Moteur</label><select id="cxType"></select></div>
+      <div><label for="cxUrl">Adresse</label><input type="text" id="cxUrl" spellcheck="false"></div>
+      <div><label for="cxModel">Nom du modèle dans le moteur (inutile pour llama.cpp)</label><input type="text" id="cxModel" spellcheck="false" maxlength="200"></div>
+      <div><label for="cxName">Nom du moteur dans la mesure (facultatif)</label><input type="text" id="cxName" spellcheck="false" maxlength="100"></div>
+      <div><label for="cxUsage">Type de texte</label><select id="cxUsage"><option value="conversation">Conversation</option><option value="code">Code</option><option value="json">Texte structuré (JSON)</option><option value="autre">Autre</option></select></div>
+      <div><label for="cxDraft">Brouillon du moteur</label><select id="cxDraft"><option value="aucun">Aucun</option><option value="mtp">Tête MTP</option><option value="dflash2">DFlash 2</option><option value="ngramme">Copie du texte (n-gramme)</option><option value="mixte">Mixte (brouillon et copie)</option></select></div>
+      <div><label for="cxPlace">Où sont les poids</label><select id="cxPlace"><option value="">Comme le calcul les place</option><option value="vram">VRAM</option><option value="vram+ram">VRAM et RAM</option><option value="vram+ram+ssd">VRAM, RAM et SSD</option></select></div>
+      <div><label for="cxKey">Clé d’accès (si le moteur en demande)</label><input type="password" id="cxKey" autocomplete="off"></div>
+    </div>
+    <div class="buttons"><button class="main" id="cxRun">Mesurer</button></div>
+    <p id="cxState" aria-live="polite" style="margin-top:10px"></p>
+    <details class="more" id="cxHelp"><summary>Si le moteur est injoignable</summary><ul>
+      <li>Votre navigateur peut demander l’autorisation d’accéder au réseau local : acceptez. Depuis cette page en https, seul <b>127.0.0.1</b> ou <b>localhost</b> fonctionne ; certains navigateurs (Safari) le refusent aussi. Ouvrez alors <code>index.html</code> depuis votre disque.</li>
+      <li><b>llama.cpp</b> (llama-server) accepte les pages web par défaut.</li>
+      <li><b>Ollama</b> les refuse : démarrez-le avec la variable <code>OLLAMA_ORIGINS=https://alaneo974.github.io</code>.</li>
+      <li><b>Autres moteurs</b> : ils doivent parler l’API OpenAI (<code>/v1/chat/completions</code> en flux, avec <code>usage</code>) et autoriser cette page (CORS). Sans compteurs de brouillon, une mesure avec brouillon n’est pas comparable.</li>
+    </ul></details></section>
+  <section class="card"><h2>Vos mesures face au calcul</h2><div class="scroll"><table id="mesTable"></table></div>
+    <p class="hint">Maximum à brouillon égal : le calcul avec le même brouillon et les mêmes tokens gardés que la mesure. La part du moteur est donc séparée de la valeur du brouillon. La lecture du prompt a sa propre part.</p></section>
+</div>
 </div></div>
 <div id="tip" role="status"></div>
-<script src="gpus.js?v=4"></script><script src="boards.js?v=3"></script><script src="prices.js?v=4"></script><script src="engine.js?v=15"></script><script src="app.js?v=17"></script>
+<script src="gpus.js?v=4"></script><script src="boards.js?v=3"></script><script src="prices.js?v=4"></script><script src="engine.js?v=16"></script><script src="mesures.js?v=1"></script><script src="connecteur.js?v=1"></script><script src="app.js?v=18"></script>
 </body></html>
