@@ -98,13 +98,14 @@ DDR4 64 2 × 32||404 $ v pw
 DDR5 16 2 × 8||202 € v pw
 DDR5 32 2 × 16||447 $ v pw
 DDR5 64 2 × 32|599 650 650|781 $ v pw`;
-  // Cartes mères et processeurs de boards.js, seuls et en état de marche. Plusieurs prix eBay séparés par des virgules : on retient la médiane.
+  // Annonces qui servent de base aux estimations de cartes mères (boards.js), et processeurs, seuls et en état de marche. Plusieurs prix eBay séparés par des virgules : on retient la médiane.
   const BOARDS = `
-ASUS ROG Strix B550-I Gaming||149.99,198.99,265,270 $ a eb
 MSI MAG B550 Tomahawk|115|
 ASUS ProArt X570-Creator WiFi|250|
 ASUS ROG Strix B650E-I Gaming WiFi|150 200 209 229|
 MSI MAG B650 Tomahawk WiFi||94.71,96.30 $ a eb
+ASUS TUF B650-Plus WiFi|135|
+ASUS TUF B650M-Plus|100|
 ASUS ProArt X670E-Creator WiFi||335,350 $ a eb
 ASUS Prime TRX40-Pro||340,567 $ a eb
 ASUS Pro WS TRX50-SAGE WiFi||425,449.96,599.99 $ a eb
@@ -118,17 +119,19 @@ Ryzen 7 5800X|110 160|150 $ a gp
 Ryzen 7 7700||139 $ a gp
 Threadripper 3960X||475,685 $ a eb
 Threadripper 7960X||675,700 $ a eb
+Threadripper PRO 7955WX||1499 $ a eb
 EPYC 7532||225,284.95,425.99 $ a eb
 Xeon E5-2680 v4||15.99,19.50 $ a eb`;
-  // Ponts, pour relier deux cartes. Nom | Leboncoin | eBay | ponts nécessaires par paire | cartes.
-  // Aucun prix trouvé : Quadro GP100, Radeon Pro VII, A800. Le pont RTX 30 est celui à 3 ou 4 emplacements : ces cartes sont trop épaisses pour celui à 2.
+  // Ponts, pour relier deux cartes. Nom | Leboncoin | eBay | ponts nécessaires par paire | disponibilité | cartes. Recherche refaite le 2 janvier 2027.
+  //   rare : quelques annonces sur Leboncoin ou eBay.fr, proposé avec un avertissement. introuvable : rien en France, ou seulement aux États-Unis : jamais proposé.
+  // Aucune annonce du tout : Quadro GP100, Radeon Pro VII, A800. Le pont RTX 30 est celui à 3 ou 4 emplacements : ces cartes sont trop épaisses pour celui à 2.
   const BRIDGES = `
-Pont NVLink RTX 30|250 399 500 800|849.99,955,1000,1100 $ a eb|1|RTX 3090
-Pont NVLink RTX A||200,219.98,229,250 $ a eb|1|RTX A6000,RTX A5500,RTX A5000,RTX A4500
-Pont NVLink RTX 20||149.99,155,169.99,189.90,189.97 $ a eb|1|Titan RTX,RTX 2080 Ti,RTX 2080 Super,RTX 2080,RTX 2070 Super
-Pont NVLink Quadro RTX 6000 / 8000||99,120,125,145 $ a eb|1|Quadro RTX 8000,Quadro RTX 6000
-Pont NVLink Quadro RTX 5000||89,115,197.98 $ a eb|1|Quadro RTX 5000
-Pont NVLink Quadro GV100||108,249.99,250,289.95 $ a eb|2|Quadro GV100`;
+Pont NVLink RTX 30|250 399 500 800|849.99,955,1000,1100 $ a eb|1|rare|RTX 3090
+Pont NVLink RTX A|500|200,219.98,229,250 $ a eb|1|rare|RTX A6000,RTX A5500,RTX A5000,RTX A4500
+Pont NVLink RTX 20|200|149.99,155,169.99,189.90,189.97 $ a eb|1|rare|Titan RTX,RTX 2080 Ti,RTX 2080 Super,RTX 2080,RTX 2070 Super
+Pont NVLink Quadro RTX 6000 / 8000||99,120,125,145 $ a eb|1|introuvable|Quadro RTX 8000,Quadro RTX 6000
+Pont NVLink Quadro RTX 5000||89,115,197.98 $ a eb|1|introuvable|Quadro RTX 5000
+Pont NVLink Quadro GV100||108,249.99,250,289.95 $ a eb|2|introuvable|Quadro GV100`;
   // Barrettes serveur (RDIMM ECC) : prix d'un Go.
   const RDIMM = `
 DDR4||6.25 $ v dd
@@ -151,8 +154,8 @@ DDR5||32.81 $ v dd`;
     const best = lots.map(l => ({ price: l.reduce((s, k) => s + k.price, 0), count: 2 * l.length, sticks: l.length > 1 ? `2 kits ${l[0].sticks}` : l[0].sticks })).sort((a, b) => a.price - b.price)[0];
     return best || null;
   }
-  const bridges = parse(BRIDGES).map((p, i) => { const [, , , need, cards] = BRIDGES.trim().split('\n')[i].split('|'); return { ...p, need: +need, cards: cards.split(',') }; });
-  /* Le pont d'une carte, avec le prix pour relier une paire (pair), ou rien si aucun prix n'est connu. */
-  const bridgeOf = name => { const b = bridges.find(x => x.cards.includes(name)); return b && { ...b, pair: b.price * b.need }; };
+  const bridges = parse(BRIDGES).map((p, i) => { const [, , , need, stock, cards] = BRIDGES.trim().split('\n')[i].split('|'); return { ...p, need: +need, rare: stock === 'rare', cards: cards.split(',') }; });
+  /* Le pont d'une carte, avec le prix pour relier une paire (pair), ou rien s'il est introuvable d'occasion. */
+  const bridgeOf = name => { const b = bridges.find(x => x.rare && x.cards.includes(name)); return b && { ...b, pair: b.price * b.need }; };
   root.PRICES = { date: '26 décembre 2026', cards, ram, ramPrice, bridges, bridgeOf, boards: table(BOARDS), cpus: table(CPUS), rdimm: table(RDIMM) };
 })(globalThis);
