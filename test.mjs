@@ -96,28 +96,34 @@ test('prix d’occasion : chaque ligne vise une carte de la liste, avec un prix 
   for (const k of ram) assert(k.price > 0 && k.gib >= 16);
   for (const type of ['DDR4', 'DDR5']) { const p = [16, 32, 64, 128].map(g => ramPrice(type, g).price); p.forEach((x, i) => assert(!i || x > p[i - 1])); }
   assert.equal(ramPrice('DDR3', 16), null); console.log('    ' + all.length + ' cartes avec un prix'); });
-test('cartes mères : ports, second processeur, RAM et prix', () => {
-  const { BOARDS, CPUS, cpuFor, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = globalThis.BOARD, P = globalThis.PRICES, B = n => BOARDS.find(b => b.name.includes(n));
-  for (const b of BOARDS) { assert(['DDR4', 'DDR5'].includes(b.ram) && b.max && cpuFor(b), b.name); assert(P.boards[b.name].price > 50, b.name); }
-  for (const [t, l] of [['boards', BOARDS], ['cpus', CPUS]]) for (const n of Object.keys(P[t])) assert(l.some(x => x.name === n), n);
-  assert.equal(ports(B('B550-I'), 1), 1); assert.equal(ports(B('X10DRG'), 1), 2); assert.equal(ports(B('X10DRG'), 2), 4); assert.equal(maxRam(B('X10DRG'), 1), 512);
-  assert.deepEqual(slots(B('X670E'), 1, 1), [[5, 16]]); assert.deepEqual(slots(B('X670E'), 1, 3), [[5, 8], [5, 8], [4, 2]]);
-  const s = { board: B('B550-I').id, cpus: 1, cores: 8, ghz: 3.8, isa: 32, mts: 3200, ch: 2, ram: 32 };
-  assert.deepEqual(fit({ ...s, ram: 999, mts: 6000, ch: 8 }, B('B550-I')), { ...s, ch: 4, ram: 64 });
-  // 1, 2 et 4 canaux sont acceptés partout ; une carte mère neuve part de son vrai nombre de canaux.
-  for (const b of BOARDS) for (let c = 1; c <= b.cpus; c++) { for (const ch of [1, 2, 4]) assert.equal(fit({ ...s, cpus: c, ch }, b).ch, ch, b.name); assert(maxCh(b, c) >= b.ch * c); assert.equal(fit({ ...s, cpus: c }, b, true).ch, b.ch * c); }
-  assert(moreRam({ ...s, ch: 4 }, B('B550-I'), 32, P).text.startsWith('Remplacer'));
-  // Même socket et même RAM : seulement la carte mère. AM5 : processeur et DDR5 en plus. Deux sockets : deux processeurs et RAM serveur.
-  const up = (n, c = 1, x = s, from = 'B550-I') => upgrade(x, B(from), B(n), c, P), xeon = P.cpus['Xeon E5-2680 v4'].price;
-  near(up('B550 Tomahawk').price, 115); assert.equal(up('B550 Tomahawk').set.ram, undefined);
-  near(up('X670E').price, P.boards[B('X670E').name].price + P.cpus['Ryzen 7 7700'].price + P.ramPrice('DDR5', 32).price); assert.equal(up('X670E').set.mts, 5600);
-  const dual = up('X10DRG', 2); near(dual.price, P.boards[B('X10DRG').name].price + 2 * xeon + 128 * P.rdimm.DDR4.price); assert.equal(dual.set.ch, 8); assert.equal(dual.set.cores, 28);
-  assert.equal(up('WRX90E'), null); // aucun prix de processeur relevé : pas proposée
-  const x = { ...s, mts: 2400, ch: 4, ram: 64 }, second = up('X10DRG', 2, x, 'X10DRG'); near(second.price, 2 * xeon + 64 * P.rdimm.DDR4.price); assert.equal(second.set.ram, 128);
-  assert(moreRam(s, B('B550-I'), 32, P).text.startsWith('Remplacer')); assert(moreRam(s, B('B550 Tomahawk'), 32, P).text.startsWith('Ajouter')); assert.equal(moreRam(s, B('B550-I'), 64, P), null); });
+test('cartes mères : caractéristiques, estimation, second processeur et RAM', () => {
+  const { TYPES, CPUS, OPTIONS, fromSpec, tidy, covers, typePrice, estimate, cpuFor, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = globalThis.BOARD, P = globalThis.PRICES;
+  const pc = { bRam: 'DDR4', bReg: false, bCh: 2, bDimms: 4, bMax: 128, bSock: 1, bPorts: 1, gen: 4, lanes: 16, lanes2: 8, split: true, bM2: 2, m2gen: 4 };
+  const s = { ...pc, cpus: 1, cores: 8, ghz: 3.8, isa: 32, mts: 3200, ch: 2, ram: 32, ssd: 7.4, ssdN: 1 }, cur = fromSpec(s), at = o => TYPES.find(t => Object.entries(o).every(([k, v]) => t[k] === v));
+  for (const t of TYPES) { assert(typePrice(t, P).price >= 50 && P.cpus[cpuFor(t).name], t.name); assert(covers(t, t)); assert(!/ASUS|MSI|Supermicro|ASRock|Huananzhi/.test(t.name + t.short)); }
+  for (const n of Object.keys(P.boards)) assert(TYPES.some(t => t.from.split(',').includes(n)), n); for (const n of Object.keys(P.cpus)) assert(CPUS.some(c => c.name === n), n);
+  // Ports : premier port partagé, puis moitié des ports avec un seul processeur sur deux.
+  const two = fromSpec({ ...pc, bPorts: 3 }); assert.deepEqual(slots(two, 1, 1), [[4, 16]]); assert.deepEqual(slots(two, 1, 3), [[4, 8], [4, 8], [4, 8]]);
+  const duo = { ...s, bReg: true, bCh: 4, bDimms: 16, bMax: 1024, bSock: 2, bPorts: 4, gen: 3, lanes2: 16, split: false, bM2: 1, m2gen: 3, mts: 2400, ch: 4, ram: 64 }, D = fromSpec(duo);
+  assert.equal(ports(D, 1), 2); assert.equal(ports(D, 2), 4); assert.equal(maxRam(D, 1), 512);
+  // Cocher mieux ne fait jamais baisser l'estimation.
+  for (const k of ['bPorts', 'bMax', 'bDimms', 'bM2', 'gen', 'm2gen']) { let p = 0; for (const v of OPTIONS[k]) { const e = estimate(fromSpec({ ...pc, [k]: v }), P); assert(e.price >= p, k); p = e.price; } }
+  assert(estimate(D, P).price > 0); assert(estimate(fromSpec({ ...pc, bPorts: 8 }), P).rare); assert.deepEqual(estimate(fromSpec({ ...pc, bM2: 1 }), P), { price: 120, rare: false });
+  assert.equal(tidy({ ...pc, bCh: 8 }, 'bCh').bDimms, 8); assert.equal(tidy({ ...pc, bCh: 4, bDimms: 2 }, 'bDimms').bCh, 2); assert.equal(tidy({ ...pc, bSock: 2 }, 'bSock').bPorts, 2);
+  for (const bSock of OPTIONS.bSock) for (const bDimms of OPTIONS.bDimms) for (const bCh of OPTIONS.bCh) for (const k of ['bCh', 'bDimms', 'bSock']) { const t = tidy({ ...pc, bSock, bDimms, bCh }, k); assert(t.bDimms >= t.bCh * t.bSock && t.bCh >= 1, JSON.stringify(t)); }
+  // Limites : RAM, génération, canaux, SSD.
+  const f = fit({ ...s, ram: 999, mts: 6000, ch: 8, ssd: 14.9, ssdN: 9 }, cur); assert.deepEqual([f.ram, f.mts, f.ch, f.ssd, f.ssdN], [128, 3200, 4, 7.4, 2]); assert.equal(fit({ ...s }, fromSpec({ ...pc, bM2: 0 })).ssd, 0.55);
+  for (const b of TYPES) for (let c = 1; c <= b.cpus; c++) { for (const ch of [1, 2, 4]) assert.equal(fit({ ...s, cpus: c, ch }, b).ch, ch, b.name); assert(maxCh(b, c) >= b.ch * c); assert.equal(fit({ ...s, cpus: c }, b, true).ch, b.ch * c); }
+  // Même famille : seulement la carte mère. DDR5 : processeur et RAM en plus. Deux sockets : deux processeurs et RAM serveur.
+  const up = (t, c = 1, x = s, from = cur) => upgrade(x, from, t, c, P), xeon = P.cpus['Xeon E5-2680 v4'].price, three = TYPES.find(t => t.kind === cur.kind && ports(t, 1) === 3), ddr5 = at({ ram: 'DDR5', ch: 2, m2: 4 }), dual = at({ cpus: 2, dimms: 8 });
+  near(up(three).price, typePrice(three, P).price); assert.equal(up(three).set.ram, undefined);
+  near(up(ddr5).price, typePrice(ddr5, P).price + P.cpus['Ryzen 7 7700'].price + P.ramPrice('DDR5', 32).price); assert.equal(up(ddr5).set.mts, 5600);
+  const big = up(dual, 2); near(big.price, typePrice(dual, P).price + 2 * xeon + 128 * P.rdimm.DDR4.price); assert.equal(big.set.ch, 8); assert.equal(big.set.cores, 28); assert.equal(big.set.ssd, 3.5);
+  const second = upgrade(duo, D, D, 2, P); assert(second.same); near(second.price, 2 * xeon + 64 * P.rdimm.DDR4.price); assert.equal(second.set.ram, 128);
+  const small = fromSpec({ ...pc, bDimms: 2, bMax: 64 }); assert(moreRam(s, small, 32, P).text.startsWith('Remplacer')); assert(moreRam(s, cur, 32, P).text.startsWith('Ajouter')); assert.equal(moreRam(s, small, 64, P), null); });
 test('ponts : prix par paire, et nombre de ponts réellement installés', () => {
   const P = globalThis.PRICES; for (const b of P.bridges) for (const n of b.cards) assert(gpu(n).bridge > 0, n);
-  near(P.bridgeOf('Quadro GV100').pair, 2 * 249.995 / 1.0695); assert.equal(P.bridgeOf('Radeon Pro VII'), undefined);
+  assert(P.bridgeOf('RTX 3090').rare && P.bridgeOf('RTX 2080 Ti').pair > 0); for (const n of ['Radeon Pro VII', 'Quadro GP100', 'Quadro GV100', 'Quadro RTX 8000', 'Quadro RTX 5000']) assert.equal(P.bridgeOf(n), undefined); // introuvables : jamais proposés
   const f = (n, bridge) => { const c = cfg([['RTX 3090', n]]); return solve({ ...c, sys: { ...c.sys, bridge } }).tps; }, id = gpu('RTX 3090').id;
   for (const n of [2, 4]) { near(f(n, { [id]: n / 2 }), f(n, true)); near(f(n, {}), f(n, false)); assert(f(n, true) >= f(n, false)); }
   assert(f(4, { [id]: 1 }) <= f(4, true) * (1 + 1e-9) && f(4, { [id]: 1 }) >= f(4, {}) * (1 - 1e-9)); });

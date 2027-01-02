@@ -49,6 +49,6 @@ Sans mesure, les valeurs ci-dessus s’appliquent. Avec des mesures (`mesures.js
 - `connecteur.js` : mesure d’un moteur local
 - `etude.mjs` : l’étude du modèle à quatre termes
 - `gpus.js` : les cartes
-- `boards.js` : les cartes mères et leurs processeurs
+- `boards.js` : les caractéristiques des cartes mères, leur prix estimé et leurs processeurs
 - `prices.js` : les prix d’occasion
 - `test.mjs` : les tests (`node test.mjs`)

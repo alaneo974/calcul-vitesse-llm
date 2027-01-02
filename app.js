@@ -1,6 +1,6 @@
 (function () {
   const { TEXTS, MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow } = LLM;
-  const { BOARDS, cpuFor, genOf, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = BOARD;
+  const { TYPES, OPTIONS, cpuFor, genOf, ports, maxRam, maxCh, slots, fit, fromSpec, tidy, covers, typePrice, estimate, slotName, slotList, plural, upgrade, moreRam } = BOARD;
   const { LEVELS } = MESURES, { KINDS } = CONNECTEUR;
   const $ = id => document.getElementById(id);
   const fmt = (v, d = 1) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -24,13 +24,21 @@
     return (x.k === 1 ? 'Carte' : MODES[x.mode]) + (host ? (x.overlap ? ', avec la RAM en même temps' : ', puis RAM et SSD') : x.k === 1 ? ' seule' : '');
   };
 
-  const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', gpus: [['NVIDIA:RTX 5090', 1]], bridge: true,
-    board: 'ASUS ProArt X670E-Creator WiFi', cpus: 1, cores: 8, ghz: 5, isa: 32, mts: 6000, ch: 2, ram: 96, ssd: 7.4, ssdN: 1, gen: 5, lanes: 16, vres: 0.5, rres: 4, lp: 3, lc: 33, lb: 1.5, ls: 50 };
+  const DEFAULT = { model: DEFAULT_MODEL.id, text: 'chat', gpus: [['NVIDIA:RTX 5090', 1]], bridge: false,
+    bRam: 'DDR5', bReg: false, bCh: 2, bDimms: 4, bMax: 192, bSock: 1, bPorts: 2, lanes2: 8, split: true, bM2: 2, m2gen: 4, cpus: 1, cores: 8, ghz: 5, isa: 32, mts: 6000, ch: 2, ram: 96, ssd: 7.4, ssdN: 1, gen: 5, lanes: 16, vres: 0.5, rres: 4, lp: 3, lc: 33, lb: 1.5, ls: 50 };
   // P : une ou deux configurations (A et B). S : celle que le formulaire modifie.
   const KEY = 'vitesse-llm-v2';
-  const boardOf = s => BOARDS.find(b => b.id === s.board); // rien : ports réglés à la main
-  // Une configuration enregistrée avant l'arrivée des cartes mères garde ses réglages PCIe.
-  const clean = s => { const c = { ...structuredClone(DEFAULT), ...(s && { board: '' }), ...s }; if (!MODELS.some(m => m.id === c.model)) c.model = DEFAULT_MODEL.id; if (!TEXTS[c.text]) c.text = 'chat'; c.gpus = c.gpus.filter(([id]) => byId[id]); const b = boardOf(c); return b ? fit(c, b) : { ...c, board: '', cpus: 1 }; };
+  const boardOf = s => s.board || fromSpec(s); // board : seulement pendant le calcul d'un achat
+  /* Configuration enregistrée avec un ancien modèle de carte mère : on en déduit les caractéristiques. Le pont, coché d'office avant, est à recocher. */
+  const migrate = s => { const n = s.cpus > 1 ? 2 : 1, ch = Math.max(2, s.ch / n), many = (s.gpus || []).reduce((t, x) => t + x[1], 0), up = (k, v) => OPTIONS[k].find(x => x >= v) || OPTIONS[k].at(-1);
+    return { bRam: genOf(s.mts) === 'DDR5' ? 'DDR5' : 'DDR4', bReg: n > 1 || ch > 4, bCh: up('bCh', ch), bDimms: up('bDimms', Math.max(4, ch * n)), bMax: up('bMax', Math.max(128, s.ram)), bSock: n, bPorts: Math.min(8, Math.max(2, n, many)),
+      bM2: Math.min(4, Math.max(2, s.ssdN)), m2gen: s.ssd > 7.4 ? 5 : 4, gen: Math.max(3, s.gen), lanes: OPTIONS.lanes.includes(s.lanes) ? s.lanes : 4, lanes2: OPTIONS.lanes2.includes(s.lanes) ? Math.min(8, s.lanes) : 8, bridge: false }; };
+  const clean = s => {
+    const c = { ...structuredClone(DEFAULT), ...s }; if (s && !('bPorts' in s)) Object.assign(c, migrate(c));
+    delete c.board;
+    if (!MODELS.some(m => m.id === c.model)) c.model = DEFAULT_MODEL.id; if (!TEXTS[c.text]) c.text = 'chat'; c.gpus = c.gpus.filter(([id]) => byId[id]);
+    return fit(c, fromSpec(tidy(c)));
+  };
   let P = { on: false, cur: 0, sets: [clean()] };
   try { const p = JSON.parse(localStorage.getItem(KEY)); if (p) P = { on: !!p.on && p.sets.length > 1, cur: p.on && p.cur ? 1 : 0, sets: p.sets.slice(0, 2).map(clean) }; } catch { /* stockage indisponible */ }
   let S = P.sets[P.cur], view = 'calc'; // view : onglet affiché
@@ -41,7 +49,7 @@
   let pref = { kind: 'max', engine: '' };
   try { pref = { ...pref, ...JSON.parse(localStorage.getItem(PREF)) }; } catch { /* stockage indisponible */ }
   const savePref = () => { try { localStorage.setItem(PREF, JSON.stringify(pref)); } catch { /* stockage indisponible */ } };
-  const estimate = (cfg, r, textKind) => MESURES.estimate(pref.engine === '-' ? [] : analysed, cfg, r, textKind, { engine: pref.engine });
+  const realOf = (cfg, r, textKind) => MESURES.estimate(pref.engine === '-' ? [] : analysed, cfg, r, textKind, { engine: pref.engine });
 
   const opts = (el, list) => { el.innerHTML = list.map(([t, v]) => `<option value="${v}">${t}</option>`).join(''); };
   const model = () => MODELS.find(m => m.id === S.model);
@@ -54,20 +62,36 @@
     $('model').innerHTML = list.filter(x => x.bits >= 3).map(option).join('') + (low.length ? `<optgroup label="Hors des choix conseillés">${low.map(option).join('')}</optgroup>` : '');
     $('family').value = m.family; $('model').value = m.id;
   }
-  $('board').innerHTML = '<option value="">Autre : ports réglés à la main</option>' + [...new Set(BOARDS.map(b => b.socket))].map(s => `<optgroup label="Socket ${s}, ${BOARDS.find(b => b.socket === s).ram}">`
-    + BOARDS.filter(b => b.socket === s).map(b => `<option value="${b.id}">${b.name} : ${ports(b, b.cpus)} port${ports(b, b.cpus) > 1 ? 's' : ''}${b.cpus > 1 ? ', 2 processeurs' : ''}</option>`).join('') + '</optgroup>').join('');
-  /* La carte mère n'accepte qu'une génération de RAM : les autres choix disparaissent. */
+  /* Caractéristiques de la carte mère, à cocher. */
+  const size = v => (v >= 1024 ? `${v / 1024} To` : `${v} Go`), gens = v => `PCIe ${v}.0`, lanesText = v => `x${v}`;
+  const FEATURES = [['RAM', [['bRam', 'Génération'], ['bReg', 'Type de barrettes', v => (v ? 'Serveur (RDIMM)' : 'PC')], ['bDimms', 'Emplacements'], ['bMax', 'Maximum', size], ['bCh', 'Canaux par processeur']]],
+    ['Cartes graphiques', [['bPorts', 'Ports'], ['gen', 'Génération', gens], ['lanes', 'Lignes du premier port', lanesText], ['lanes2', 'Lignes des autres ports', lanesText]]],
+    ['SSD', [['bM2', 'Emplacements M.2'], ['m2gen', 'Génération', gens]]], ['Processeur', [['bSock', 'Sockets'], ['cpus', 'Processeurs installés']]]];
+  const choices = k => OPTIONS[k] || [1, 2];
+  $('feat').innerHTML = FEATURES.map(([t, l]) => `<h3>${t}</h3>` + l.map(([k, name, text = v => v]) => `<fieldset class="chips" id="f-${k}"><legend>${name}</legend>${choices(k).map((v, i) => `<label><input type="radio" name="f-${k}" data-k="${k}" value="${i}"><span>${text(v)}</span></label>`).join('')}</fieldset>`).join('')
+    + (t === 'Cartes graphiques' ? '<label class="check" id="splitRow"><input type="checkbox" id="splitPorts"><span>Le premier port passe en x8 dès qu’il y a deux cartes</span></label>' : '')).join('');
   function fillBoard() {
     const b = boardOf(S);
-    opts($('ramP'), [...RAM.filter(([n, v]) => !b || (n.startsWith(b.ram) && (!b.mts || v <= b.mts))), ['Personnalisé', '']]);
-    opts($('ch'), CHANNELS.filter(([v]) => !b || v <= maxCh(b, S.cpus)).map(([v, t]) => [t, v]));
-    $('board').value = S.board; $('cpus').value = S.cpus;
-    $('cpusBox').hidden = !b || b.cpus < 2; $('pcieRow').hidden = !!b;
-    $('ram').max = b ? maxRam(b, S.cpus) : 8192;
+    opts($('ramP'), [...RAM.filter(([n, v]) => genOf(v) === b.ram), ['Personnalisé', '']]);
+    opts($('ch'), CHANNELS.filter(([v]) => v <= maxCh(b, S.cpus)).map(([v, t]) => [t, v]));
+    opts($('ssd'), SSD.filter(([, v]) => v <= 0.55 || (b.m2 && v <= BOARD.SSD_MAX[b.m2gen])));
+    $('ssdN').max = S.ssd > 0.55 ? b.m2 : 16;
+    $('ram').max = maxRam(b, S.cpus);
+    for (const el of $('feat').querySelectorAll('input[type=radio]')) el.checked = choices(el.dataset.k)[+el.value] === S[el.dataset.k];
+    $('splitPorts').checked = S.split;
+    $('f-lanes2').hidden = S.bPorts < 2; $('splitRow').hidden = S.bPorts < 2 || S.lanes < 16; $('f-m2gen').hidden = !S.bM2; $('f-cpus').hidden = S.bSock < 2;
   }
-  opts($('ssd'), SSD);
+  $('feat').addEventListener('change', e => {
+    const k = e.target.dataset.k, was = S.cpus, kind = boardOf(S).kind;
+    if (k) S[k] = choices(k)[+e.target.value]; else S.split = e.target.checked;
+    if (k === 'bSock') S.cpus = S.bSock; // deux sockets : tous les ports, donc deux processeurs
+    tidy(S, k);
+    if (S.cpus !== was) S.cores = Math.max(1, Math.round(S.cores * S.cpus / was));
+    const b = boardOf(S);
+    fit(S, b, b.kind !== kind || S.cpus !== was); fillForm(); render();
+  });
 
-  const NUM = ['cores', 'ghz', 'isa', 'mts', 'ch', 'ram', 'ssd', 'ssdN', 'gen', 'lanes', 'vres', 'rres', 'lp', 'lc', 'lb', 'ls'];
+  const NUM = ['cores', 'ghz', 'isa', 'mts', 'ch', 'ram', 'ssd', 'ssdN', 'vres', 'rres', 'lp', 'lc', 'lb', 'ls'];
   function fillForm() {
     fillBoard();
     for (const k of NUM) $(k).value = S[k];
@@ -81,26 +105,10 @@
       if (el.min !== undefined && el.min !== '') v = Math.max(+el.min, v);
       if (el.max !== undefined && el.max !== '') v = Math.min(+el.max, v);
       if (k === 'ssdN') v = Math.round(v);
-      S[k] = v; const b = boardOf(S); if (b) fit(S, b); render();
+      S[k] = v; fit(S, boardOf(S)); if (k === 'ssd') $('ssdN').max = S.ssd > 0.55 ? S.bM2 : 16; render();
     });
     $(k).addEventListener('change', () => { $(k).value = S[k]; });
   }
-  $('board').addEventListener('change', () => {
-    const old = boardOf(S), b = BOARDS.find(x => x.id === $('board').value), was = S.cpus;
-    S.board = b ? b.id : '';
-    if (!b) S.cpus = 1;
-    else {
-      S.cpus = b.cpus; // deux sockets : tous les ports, donc deux processeurs
-      if (old && old.socket !== b.socket) { const c = cpuFor(b); Object.assign(S, { cores: c.cores * S.cpus, ghz: c.ghz, isa: c.isa }); }
-      else if (old) S.cores = Math.round(S.cores * S.cpus / was);
-      fit(S, b, true);
-    }
-    fillForm(); render();
-  });
-  $('cpus').addEventListener('change', () => {
-    const n = +$('cpus').value; S.cores = Math.max(1, Math.round(S.cores * n / S.cpus)); S.cpus = n;
-    fit(S, boardOf(S), true); fillForm(); render();
-  });
   $('bridge').addEventListener('change', () => { S.bridge = $('bridge').checked; render(); });
   $('text').addEventListener('change', () => { S.text = $('text').value; render(); });
   fillForm();
@@ -110,7 +118,7 @@
     fillModel(); fillSpeed(); render();
   });
   $('model').addEventListener('change', () => { S.model = $('model').value; render(); });
-  $('ramP').addEventListener('change', () => { if ($('ramP').value) { S.mts = +$('ramP').value; const b = boardOf(S); if (b) fit(S, b); $('mts').value = S.mts; render(); } });
+  $('ramP').addEventListener('change', () => { if ($('ramP').value) { S.mts = +$('ramP').value; fit(S, boardOf(S)); $('mts').value = S.mts; render(); } });
 
   const NAMES = ['A', 'B'];
   function edit(i) { P.cur = i; S = P.sets[i]; fillForm(); render(); }
@@ -122,7 +130,7 @@
   NAMES.forEach((n, i) => $('edit' + n).addEventListener('click', () => edit(i)));
 
   const total = () => S.gpus.reduce((s, [, n]) => s + n, 0);
-  const limit = () => { const b = boardOf(S); return b ? ports(b, S.cpus) : 8; }; // cartes au plus
+  const limit = () => ports(boardOf(S), S.cpus); // cartes au plus
   function add(id) {
     if (total() >= limit()) return;
     const e = S.gpus.find(g => g[0] === id);
@@ -152,7 +160,7 @@
   const cards = s => s.gpus.map(([id, count]) => ({ gpu: byId[id], count }));
   /* Une carte par port : celles qui n'ont pas de port ne comptent pas. */
   function plug(gpus, S) {
-    const b = boardOf(S); if (!b) return { gpus };
+    const b = boardOf(S);
     let left = ports(b, S.cpus);
     const kept = gpus.map(({ gpu, count }) => { const n = Math.min(left, count); left -= n; return { gpu, count: n }; }).filter(c => c.count);
     return { gpus: kept, slots: slots(b, S.cpus, kept.reduce((s, c) => s + c.count, 0)) };
@@ -206,7 +214,7 @@
       + text('Modèle', ({ s }) => { const m = MODELS.find(x => x.id === s.model); return `${m.name} ${m.quant}`; })
       + text('Type de texte', ({ s }) => TEXTS[s.text]) + text('Brouillon', ({ r }) => (r.ok ? draftName(r) : ''))
       + text('Cartes', ({ s }) => s.gpus.map(([id, n]) => (n > 1 ? n + ' × ' : '') + byId[id].name).join(', ') || 'Aucune')
-      + text('Carte mère', ({ s }) => { const b = boardOf(s); return b ? b.name + (b.cpus > 1 ? `, ${s.cpus} processeur${s.cpus > 1 ? 's' : ''}` : '') : 'Réglée à la main'; })
+      + text('Carte mère', ({ s }) => { const b = boardOf(s); return `${b.ram}, ${plural(ports(b, s.cpus), 'port')}, ${b.dimms * s.cpus} emplacements de RAM`; })
       + text('RAM', ({ s, r }) => `${num(s.ram)} Go, ${fmt(r.ramBw, 0)} Go/s`)
       + line('Vitesse, contexte court', x => x.r.tps, v => `<b>${speed(v)} tokens/s</b>`)
       + line('Fenêtre maximale', x => x.ctx, v => num(v) + ' tokens')
@@ -215,17 +223,13 @@
       + line('Experts trouvés en VRAM', x => hitRate(x.r), v => fmt(v * 100) + ' %', true) + '</tbody>';
   }
 
-  const slotName = ([g, l]) => `PCIe ${g}.0 x${l}`, plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
   function drawBoard() {
-    const b = boardOf(S), n = total(), max = limit(), second = b && S.cpus < b.cpus ? ports(b, b.cpus) - max : 0;
-    $('boardSum').textContent = b ? `${plural(max, 'port')}, ${b.ram}` : `PCIe ${S.gen}.0 x${S.lanes}`;
-    const ways = b ? [...Array(max)].map((_, i) => slots(b, S.cpus, i + 1)) : [];
-    const list = l => Object.entries(l.reduce((o, s) => ({ ...o, [slotName(s)]: (o[slotName(s)] || 0) + 1 }), {})).map(([k, c]) => (c > 1 ? c + ' × ' : '') + k).join(' + ');
-    $('boardInfo').innerHTML = !b ? 'Choisissez votre carte mère pour limiter les ports et la RAM, et pour compter son remplacement dans les achats.'
-      : `Socket ${b.socket}. RAM : ${b.ram}${b.reg ? ' serveur (RDIMM)' : ''} seulement, ${num(maxRam(b, S.cpus))} Go au plus, ${b.dimms * S.cpus} emplacements.<br>Ports : `
-        + (max === 1 ? `un seul, ${slotName(ways[0][0])}.` : [...new Set([1, 2, max])].map(i => `${plural(i, 'carte')} : ${list(ways[i - 1])}`).join(' ; ') + '.')
-        + (second ? `<br><b>${plural(second, 'port')} et la moitié de la RAM ne marchent qu’avec un second processeur.</b>` : '');
-    const full = !b ? '' : n > max ? `<p class="err">${plural(n, 'carte')} pour ${plural(max, 'port')} : ${max > 1 ? `seules les ${max} premières sont comptées` : 'seule la première est comptée'}.</p>`
+    const b = boardOf(S), n = total(), max = limit(), second = S.cpus < b.cpus ? ports(b, b.cpus) - max : 0, price = estimate(b, PRICES);
+    $('boardSum').textContent = `${plural(max, 'port')}, ${b.ram}`;
+    $('boardInfo').innerHTML = `Lignes utilisées : ${[...new Set([1, 2, max])].filter(i => i <= max).map(i => `${plural(i, 'carte')} : ${slotList(slots(b, S.cpus, i))}`).join(' ; ')}.`
+      + (second ? `<br><b>${plural(second, 'port')} et la moitié de la RAM ne marchent qu’avec un second processeur.</b>` : '')
+      + `<br>Une carte mère comme celle-ci : <b>environ ${euro(price.price)}</b> d’occasion (estimation${price.rare ? ' très approximative, car cette combinaison est peu courante' : ''}).`;
+    const full = n > max ? `<p class="err">${plural(n, 'carte')} pour ${plural(max, 'port')} : ${max > 1 ? `seules les ${max} premières sont comptées` : 'seule la première est comptée'}.</p>`
       : n === max ? `<p class="hint">${max > 1 ? `Les ${max} ports de la carte mère sont occupés.` : 'L’unique port de la carte mère est occupé.'}</p>` : '';
     $('portInfo').innerHTML = full && second ? full + `<p class="hint">Un second processeur ouvre ${plural(second, 'port')} de plus.</p>` : full;
   }
@@ -244,7 +248,7 @@
     $('ssdSum').textContent = `${cfg.ssd.bw ? num(cfg.ssd.bw * cfg.ssd.count) + ' Go/s' : 'sans SSD'}`;
     drawBoard();
     $('cpuInfo').textContent = `Puissance de calcul : ${fmt(cfg.cpu.tflops, 2)} TFLOPS`;
-    const mb = boardOf(S), real = mb ? mb.ch * S.cpus : S.ch;
+    const real = boardOf(S).ch * S.cpus;
     $('ramInfo').textContent = `Bande passante : ${fmt(r.ramBw)} Go/s${S.ch > real ? `. Cette carte mère n’a que ${real} canaux : débit théorique.` : ''}`;
 
     $('gpus').innerHTML = S.gpus.length ? S.gpus.map(([id, n], i) => {
@@ -270,7 +274,8 @@
         ? `Aucun gain du pont ${g0.bridgeName} dans cette configuration.`
         : `${g0.bridgeName} : ${speed(on.tps)} tokens/s avec le pont, ${speed(off.tps)} sans (+${fmt(gain * 100)} %).`;
       const p = PRICES.bridgeOf(g0.name);
-      $('bridgeInfo').textContent += p ? ` Prix d’occasion : environ ${euro(p.pair)} par paire de cartes.` : ' Aucun prix d’occasion trouvé pour ce pont.';
+      $('bridgeInfo').textContent += p ? ` Prix d’occasion : environ ${euro(p.pair)} par paire de cartes.` : ' Ce pont est presque introuvable d’occasion : ne le cochez que si vous l’avez déjà.';
+      if (p) $('bridgeInfo').textContent += ' Il est rare : peu d’annonces en France.';
     } else $('bridgeInfo').textContent = chips.length < 2 ? ''
       : (chips.some(g => g.bridge) ? 'Un pont ne relie que deux cartes identiques.' : 'Ces cartes n’ont pas de pont.')
         + ' Les échanges passent par le PCIe.';
@@ -285,8 +290,8 @@
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
-      const real = estimate(cfg, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
-      const realFull = w.at ? estimate({ ...cfg, ctx: w.ctx }, full, S.text) : null;
+      const real = realOf(cfg, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
+      const realFull = w.at ? realOf({ ...cfg, ctx: w.ctx }, full, S.text) : null;
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
         ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b> <span class="level ${real.level}">${LEVELS[real.level]}</span></p>
@@ -465,8 +470,8 @@
 
   /* Changements de carte mère possibles, du moins cher au plus cher. */
   function boardMoves() {
-    const board = boardOf(S); if (!board) return [];
-    return BOARDS.flatMap(b => Array.from({ length: b.cpus }, (_, i) => i + 1).filter(c => b !== board || c > S.cpus)
+    const board = boardOf(S);
+    return [board, ...TYPES.filter(t => !covers(board, t))].flatMap(b => Array.from({ length: b.cpus }, (_, i) => i + 1).filter(c => b !== board || c > S.cpus)
       .map(c => ({ b, c, up: upgrade(S, board, b, c, PRICES) })).filter(m => m.up)).sort((x, y) => x.up.price - y.up.price);
   }
   /* Trop de cartes pour les ports : la carte mère la moins chère qui suffit, avec les processeurs et la RAM qu'elle impose (rien si aucune). */
@@ -491,7 +496,7 @@
     const real = pref.kind === 'real', key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v)) + (real ? ' r' : '');
     if (!solved.has(key)) {
       if (solved.size > 3000) solved.clear();
-      const r = solve(cfg), e = real && r.ok ? estimate(cfg, r, cfg.text) : null;
+      const r = solve(cfg), e = real && r.ok ? realOf(cfg, r, cfg.text) : null;
       solved.set(key, { tps: !r.ok ? 0 : e ? e.mid : r.tps, level: e?.level || '', range: e?.speed });
     }
     return solved.get(key);
@@ -505,7 +510,7 @@
   const BRAND = { NVIDIA: 'var(--s3)', AMD: 'var(--s2)' }, SHAPE = { gamer: 'circle', pro: 'square' };
   const KEYS = [['Marque', [['NVIDIA', 'NVIDIA', icon(BRAND.NVIDIA, 'circle')], ['AMD', 'AMD', icon(BRAND.AMD, 'circle')]]],
     ['Gamme', [['gamer', 'Gamer (rond)', icon('var(--ink2)', 'circle')], ['pro', 'Pro (carré)', icon('var(--ink2)', 'square')]]],
-    ['Pont entre deux cartes', [['link', 'Avec pont, ou possible (anneau)', icon('var(--ink2)', 'circle', true)], ['nolink', 'Sans pont', icon('var(--ink2)', 'circle')]]],
+    ['Pont entre deux cartes', [['link', 'Avec pont, ou possible, mais rare (anneau)', icon('var(--ink2)', 'circle', true)], ['nolink', 'Sans pont', icon('var(--ink2)', 'circle')]]],
     ['Multi-GPU : nombre de cartes identiques', [1, 2, 3, 4].map(n => ['n' + n, n > 1 ? `${n} cartes` : '1 carte', icon('var(--ink2)', 'circle', false, n)])]];
   const shown = Object.fromEntries(KEYS.flatMap(([, l]) => l.map(([k]) => [k, !/^n[234]$/.test(k)])));
   $('mktKeys').innerHTML = KEYS.map(([t, l]) => `<fieldset><legend>${t}</legend>${l.map(([k, n, i]) => `<label class="check"><input type="checkbox" data-k="${k}" ${shown[k] ? 'checked' : ''}><span>${i}${n}</span></label>`).join('')}</fieldset>`).join('');
@@ -521,7 +526,7 @@
     for (const n of [1, 2, 3, 4]) if (shown['n' + n]) for (const g of GPUS) {
       const p = priceOf(g), up = room(n); if (n > 1 && (!p || !up)) continue;
       const gpus = [{ gpu: g, count: n }];
-      for (const way of bridgeWays(gpus)) items.push({ g, n, up, way, link: n > 1 ? way.link : !!g.bridge, price: p ? p.price * n + up.price + way.price : null, cfg: config(gpus, { ...S, ...up.set, bridge: way.bridge }) });
+      for (const way of bridgeWays(gpus)) items.push({ g, n, up, way, link: n > 1 ? way.link : !!PRICES.bridgeOf(g.name), price: p ? p.price * n + up.price + way.price : null, cfg: config(gpus, { ...S, ...up.set, bridge: way.bridge }) });
     }
     let next = performance.now() + 700;
     chunks(market, items, x => ({ ...x, ...speedOf(x.cfg) }), (n, list) => {
@@ -534,7 +539,7 @@
     if (!speeds || view !== 'price') return;
     const list = speeds.filter(({ g, link }) => shown[g.vendor] && shown[g.segment] && shown[link ? 'link' : 'nolink']), size = x => vramOf(x.g) * x.n, title1 = x => (x.n > 1 ? x.n + ' × ' : '') + x.g.name + (x.n > 1 && x.link ? ' + pont' : '');
     const n = list.filter(x => x.price !== null).length, many = list.some(x => x.n > 1);
-    $('mktState').textContent = list.length ? `${n} choix avec un prix. Prix relevés le ${PRICES.date}.${!many ? '' : boardOf(S) ? ' Si les ports manquent, le prix comprend une autre carte mère et ce qu’elle impose.' : ' Carte mère non choisie : les ports ne sont pas vérifiés.'}${many ? ' Un pont est compté dans le prix quand il est utilisé.' : ''}` : 'Aucune carte : cochez au moins une case par groupe.';
+    $('mktState').textContent = list.length ? `${n} choix avec un prix. Prix relevés le ${PRICES.date}.${!many ? '' : ' Si les ports manquent, le prix comprend une autre carte mère et ce qu’elle impose.'}${many ? ' Un pont est compté dans le prix quand il est utilisé : il est rare en France. Les ponts introuvables d’occasion ne sont pas proposés.' : ''}` : 'Aucune carte : cochez au moins une case par groupe.';
     $('mkt').innerHTML = $('mktLow').innerHTML = '';
     const draw = [];
     for (const [lo, hi] of GROUPS) {
@@ -545,7 +550,7 @@
       box.innerHTML = `<h2>${title} de VRAM</h2><div class="plot"></div>${slow.length ? `<p class="hint">Le modèle ne tient pas avec : ${slow.join(', ')}.</p>` : ''}${none.length ? `<p class="hint">Sans prix d’occasion trouvé : ${none.join(', ')}.</p>` : ''}`;
       $(hi < 16 ? 'mktLow' : 'mkt').append(box);
       const pts = priced.filter(x => x.tps).map(({ g, n, tps, level, range, up, way, link, price }) => ({ x: price, y: tps, level, count: n, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: link, name: title1({ g, n, link }),
-        tip: `${title1({ g, n, link })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s${levelNote({ level, range })} pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n === 1 ? ` Pont ${g.bridgeName} possible.` : link ? ` Avec ${way.text} (${euro(way.price)}).` : PRICES.bridgeOf(g.name) ? ' Sans pont.' : ' Sans pont : aucun prix trouvé pour lui.'}` }));
+        tip: `${title1({ g, n, link })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s${levelNote({ level, range })} pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n === 1 ? (link ? ` Pont ${g.bridgeName} possible, mais rare d’occasion.` : '') : link ? ` Avec ${way.text} (${euro(way.price)}), rare d’occasion.` : PRICES.bridgeOf(g.name) ? ' Sans pont.' : ' Sans pont : il est presque introuvable d’occasion.'}` }));
       const best = new Set(frontier(pts)); for (const p of pts) p.rank = (best.has(p) ? 0 : 1e6) - p.y / p.x;
       if (pts.length) draw.push(() => scatter(box.children[1], pts, { label: `Vitesse selon le prix, cartes de ${title}` }));
       else box.children[1].remove();
@@ -555,7 +560,7 @@
     $('mktSum').textContent = `${n} choix sur ${list.length}`;
     $('mktTable').innerHTML = `<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th>${pref.kind === 'real' ? '<th>Confiance</th>' : ''}<th class="n">Leboncoin, une carte</th><th class="n">eBay, une carte</th><th class="n">Prix total</th><th>Source eBay</th></tr></thead><tbody>` + rows.map(({ g, n, up, link, tps, level, price }) => {
       const p = priceOf(g) || {};
-      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.set.board === S.board ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${n > 1 ? (link ? 'compris' : 'sans') : g.bridgeName}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${levelCell({ level })}${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
+      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.same ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${n > 1 ? (link ? 'compris' : 'sans') : link ? g.bridgeName + ' (rare)' : g.bridge ? 'introuvable' : ''}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${levelCell({ level })}${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
     }).join('') + '</tbody>';
   }
   $('mktSmall').addEventListener('toggle', drawMarket);
@@ -563,11 +568,11 @@
     + PRICES.ram.map(k => `<tr><td>${k.type} ${k.gib} Go (${k.sticks} Go)</td><td class="n">${k.lbc ? euro(k.lbc) : 'non trouvé'}</td><td class="n">${euro(k.ebay)}</td><td class="n">${euro(k.price)}</td><td class="n">${fmt(k.price / k.gib)} €</td></tr>`).join('') + ['DDR4', 'DDR5'].map(t => { const p = PRICES.rdimm[t]; return `<tr><td>${t} serveur (RDIMM)</td><td class="n">non trouvé</td><td class="n"></td><td class="n"></td><td class="n">${fmt(p.price)} €</td></tr>`; }).join('') + '</tbody>';
   const partRow = (n, p, what) => `<tr><td>${n}</td><td>${what}</td><td class="n">${p?.lbc ? euro(p.lbc) : ''}</td><td class="n">${p?.ebay ? euro(p.ebay) : ''}</td><td class="n">${p ? euro(p.price) : 'non trouvé'}</td></tr>`;
   $('boardTable').innerHTML = '<thead><tr><th>Pièce</th><th>Caractéristiques</th><th class="n">Leboncoin</th><th class="n">eBay (prix demandés)</th><th class="n">Prix retenu</th></tr></thead><tbody>'
-    + BOARDS.map(b => partRow(b.name, PRICES.boards[b.name], `${b.socket}, ${b.ram}, ${num(b.max)} Go au plus, ${plural(ports(b, b.cpus), 'port')}${b.cpus > 1 ? ` avec 2 processeurs, ${ports(b, 1)} avec un seul` : ''}`)).join('')
-    + BOARD.CPUS.map(c => partRow(c.name, PRICES.cpus[c.name], `Processeur ${c.socket}, ${c.cores} cœurs`)).join('')
-    + PRICES.bridges.map(b => partRow(b.name, b, `Pour ${b.cards.join(', ')}${b.need > 1 ? `. ${b.need} ponts par paire` : ''}`)).join('')
+    + TYPES.map(b => partRow('Carte mère (estimation)', typePrice(b, PRICES), `${b.name.slice(11)}, ${b.dimms * b.cpus} emplacements, ${size(b.max)} au plus, ${b.m2} M.2 ${gens(b.m2gen)}`)).join('')
+    + BOARD.CPUS.map(c => partRow(c.name, PRICES.cpus[c.name], `Processeur, ${c.cores} cœurs`)).join('')
+    + PRICES.bridges.map(b => partRow(b.name, b, `${b.rare ? 'Rare' : 'Presque introuvable, jamais proposé'}. Pour ${b.cards.join(', ')}${b.need > 1 ? `. ${b.need} ponts par paire` : ''}`)).join('')
     + '</tbody>';
-  $('boardPrices').textContent = `${BOARDS.length} cartes mères`;
+  $('boardPrices').textContent = 'estimations';
   $('ramPrices').textContent = ['DDR4', 'DDR5'].map(t => `32 Go ${t} : ${euro(PRICES.ramPrice(t, 32).price)}`).join(', ');
 
   /* Meilleur achat : chaque carte (une à quatre, ajoutées ou à la place des anciennes) et chaque lot de RAM, à partir de la configuration affichée. */
@@ -578,42 +583,39 @@
     if (!$('sensBox').open || $('sensCard').hidden || view !== 'calc') return;
     const budget = +$('budget').value, own = cards(S), now = speedOf(config(own, S)), base = now.tps, items = [];
     const resale = own.every(({ gpu }) => priceOf(gpu)) ? own.reduce((s, { gpu, count }) => s + priceOf(gpu).price * count, 0) : null;
-    const put = (kind, name, cost, cfg, sure = true, text = '') => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure, more: text }); };
+    const put = (kind, name, cost, cfg, sure = true, text = '', rare = false) => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure, rare, more: text }); };
     const board = boardOf(S), moves = boardMoves(), room = roomFor(moves);
     const cardsBuy = (kind, name, n, cost, gpus, ok) => {
       const up = room(n); if (!up) return;
       for (const way of bridgeWays(gpus, own)) {
         const parts = [way.text, ...up.parts].filter(Boolean);
-        put(kind, name + (way.text ? ' + pont' : '') + (!up.parts.length ? '' : up.set.board === S.board ? ' + processeurs' : ' + carte mère'), cost + up.price + way.price,
-          config(gpus, { ...S, ...up.set, bridge: way.bridge }), ok && up.sure && way.sure, parts.length ? `${name}, avec ${parts.join(', ')}` : '');
+        put(kind, name + (way.text ? ' + pont' : '') + (!up.parts.length ? '' : up.same ? ' + processeurs' : ' + carte mère'), cost + up.price + way.price,
+          config(gpus, { ...S, ...up.set, bridge: way.bridge }), ok && up.sure && way.sure, parts.length ? `${name}, avec ${parts.join(', ')}` : '', !!way.text);
       }
     };
     const sure = p => !!(p.sold || p.lbc); // au moins des ventes conclues ou des annonces françaises
     for (const g of GPUS) for (let n = 1; n <= +$('buyMax').value; n++) {
       const p = priceOf(g); if (!p) continue;
       const name = (n > 1 ? n + ' × ' : '') + g.name;
-      if (board || total() + n <= 8) {
+      {
         const merged = own.map(c => ({ ...c })), same = merged.find(c => c.gpu === g);
         if (same) same.count += n; else merged.push({ gpu: g, count: n });
         cardsBuy('add', name, total() + n, p.price * n, merged, sure(p));
       }
       if (own.length && resale !== null) cardsBuy('swap', name, n, p.price * n - resale, [{ gpu: g, count: n }], sure(p));
     }
-    for (const { b, c, up } of moves) if (ports(b, c) >= total()) put('ram', b === board ? 'Second processeur' : b.name, up.price, config(own, { ...S, ...up.set }), up.sure, (b === board ? 'Ajouter un second processeur : ' : 'Changer de carte mère : ') + up.parts.join(', '));
-    const type = board || S.ch > 2 ? '' : S.mts >= 2133 && S.mts <= 4000 ? 'DDR4' : S.mts >= 4800 && S.mts <= 8000 ? 'DDR5' : '';
-    if (type) for (const gib of [16, 32, 64, 128]) { const lot = PRICES.ramPrice(type, gib); put('ram', `${gib} Go de ${type}`, lot.price, config(own, { ...S, ram: S.ram + gib }), true, `Ajouter ${gib} Go de ${type}`); }
-    if (board) for (const gib of [16, 32, 64, 128]) { const m = moreRam(S, board, gib, PRICES); if (m) put('ram', `${num(m.ram)} Go de RAM`, m.price, config(own, { ...S, ram: m.ram }), true, m.text); }
+    for (const { b, c, up } of moves) if (ports(b, c) >= total()) put('ram', up.same ? 'Second processeur' : b.short, up.price, config(own, { ...S, ...up.set }), up.sure, (up.same ? 'Ajouter un second processeur : ' : 'Changer de carte mère : ') + up.parts.join(', '));
+    for (const gib of [16, 32, 64, 128]) { const m = moreRam(S, board, gib, PRICES); if (m) put('ram', `${num(m.ram)} Go de RAM`, m.price, config(own, { ...S, ram: m.ram }), true, m.text); }
     $('buyNote').textContent = [`Prix relevés le ${PRICES.date}.`, own.length && resale === null ? 'Remplacement non proposé : le prix de revente d’une de vos cartes est inconnu.' : '',
-      board ? 'Une carte mère n’est ajoutée au prix que si les ports manquent : la moins chère qui suffit, avec le ou les processeurs et la RAM qu’elle impose. Les anciennes pièces ne sont pas déduites. Une barrette par canal est supposée déjà en place.'
-        : (type ? '' : 'RAM non proposée : pas de prix relevé pour ce type de mémoire. ') + 'Carte mère non choisie : les ports PCIe et les emplacements de RAM ne sont pas vérifiés.',
-      'Vérifiez la place dans le boîtier et l’alimentation. Le prix du SSD, du refroidissement et des câbles n’est pas compté.', 'Deux cartes compatibles sont essayées sans pont, puis avec, pont compris dans le prix. Sans prix trouvé (Radeon Pro VII, Quadro GP100), le pont n’est pas proposé.', '« Prix peu sûr » : seulement quelques annonces eBay, sans vente vérifiée.'].filter(Boolean).join(' ');
+      'Une carte mère n’est ajoutée au prix que si les ports manquent : la moins chère qui suffit, avec le ou les processeurs et la RAM qu’elle impose. Les anciennes pièces ne sont pas déduites. Une barrette par canal est supposée déjà en place. Les prix des cartes mères sont des estimations ; choisissez-en une qui a le socket de votre processeur si vous le gardez.',
+      'Vérifiez la place dans le boîtier et l’alimentation. Le prix du SSD, du refroidissement et des câbles n’est pas compté.', 'Deux cartes compatibles sont essayées sans pont, puis avec, pont compris dans le prix. « Pont rare » : peu d’annonces en France. Les ponts presque introuvables (Radeon Pro VII, cartes Quadro) ne sont pas proposés.', '« Prix peu sûr » : une estimation, ou seulement quelques annonces eBay sans vente vérifiée.'].filter(Boolean).join(' ');
     // Une carte et la RAM d'abord : ce sont les calculs les plus courts, et le graphique se remplit au fur et à mesure.
     items.sort((a, b) => a.cfg.gpus.reduce((s, c) => s + c.count, 0) - b.cfg.gpus.reduce((s, c) => s + c.count, 0));
     let next = performance.now() + 700;
     const draw = (list, busy) => {
       const verb = { add: 'Ajouter ', swap: own.reduce((s, c) => s + c.count, 0) > 1 ? 'Remplacer vos cartes par ' : 'Remplacer votre carte par ', ram: '' };
       const cost = p => (p.cost < 0 ? `${euro(-p.cost)} récupérés` : euro(p.cost));
-      const doubt = p => (p.sure ? '' : ', prix peu sûr');
+      const doubt = p => (p.rare ? ', pont rare' : '') + (p.sure ? '' : ', prix peu sûr');
       const pts = list.filter(p => p.tps > base * 1.005).map(p => ({ ...p, x: Math.max(0, p.cost), y: p.tps, color: BUY[p.kind][1], shape: BUY[p.kind][2],
         text: verb[p.kind] + (p.more || p.name), tip: `${verb[p.kind]}${p.more || p.name} : ${speed(p.tps)} tokens/s${levelNote(p)} (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
       if (!pts.length && busy) { $('buySay').textContent = busy; return; }
