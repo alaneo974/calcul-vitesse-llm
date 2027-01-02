@@ -1,6 +1,7 @@
 (function () {
-  const { TEXTS, MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow, realistic } = LLM;
+  const { TEXTS, MODELS, DEFAULT_MODEL, solve, SHORT_CTX, DROP, contextWindow } = LLM;
   const { BOARDS, cpuFor, genOf, ports, maxRam, maxCh, slots, fit, upgrade, moreRam } = BOARD;
+  const { LEVELS } = MESURES, { KINDS } = CONNECTEUR;
   const $ = id => document.getElementById(id);
   const fmt = (v, d = 1) => v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
   const speed = v => fmt(v, v < 1000 ? 1 : 0);
@@ -33,6 +34,14 @@
   let P = { on: false, cur: 0, sets: [clean()] };
   try { const p = JSON.parse(localStorage.getItem(KEY)); if (p) P = { on: !!p.on && p.sets.length > 1, cur: p.on && p.cur ? 1 : 0, sets: p.sets.slice(0, 2).map(clean) }; } catch { /* stockage indisponible */ }
   let S = P.sets[P.cur], view = 'calc'; // view : onglet affiché
+  /* Mesures : celles du site (mesures.json), ou un fichier importé, gardé en mémoire seulement. */
+  let site = null, data = MESURES.empty(new Date().toISOString().slice(0, 10)), analysed = [], origin = 'site', siteError = [];
+  // kind : vitesse des graphiques d'achat ('max' ou 'real') ; engine : moteur choisi pour la vitesse réaliste ('' : automatique, '-' : aucun).
+  const PREF = KEY + '-real';
+  let pref = { kind: 'max', engine: '' };
+  try { pref = { ...pref, ...JSON.parse(localStorage.getItem(PREF)) }; } catch { /* stockage indisponible */ }
+  const savePref = () => { try { localStorage.setItem(PREF, JSON.stringify(pref)); } catch { /* stockage indisponible */ } };
+  const estimate = (cfg, r, textKind) => MESURES.estimate(pref.engine === '-' ? [] : analysed, cfg, r, textKind, { engine: pref.engine });
 
   const opts = (el, list) => { el.innerHTML = list.map(([t, v]) => `<option value="${v}">${t}</option>`).join(''); };
   const model = () => MODELS.find(m => m.id === S.model);
@@ -40,7 +49,9 @@
   opts($('family'), [...new Map(MODELS.map(m => [m.family, m.name]))].map(([id, name]) => [name, id]));
   function fillModel() {
     const m = model();
-    opts($('model'), MODELS.filter(x => x.family === m.family).map(x => [`${x.quant} (${x.bits} bits, ${fmt(x.file)} Go)`, x.id]));
+    const list = MODELS.filter(x => x.family === m.family), option = x => `<option value="${x.id}">${x.quant} (${x.bits} bit${x.bits > 1 ? 's' : ''}, ${fmt(x.file)} Go)</option>`;
+    const low = list.filter(x => x.bits < 3);
+    $('model').innerHTML = list.filter(x => x.bits >= 3).map(option).join('') + (low.length ? `<optgroup label="Hors des choix conseillés">${low.map(option).join('')}</optgroup>` : '');
     $('family').value = m.family; $('model').value = m.id;
   }
   $('board').innerHTML = '<option value="">Autre : ports réglés à la main</option>' + [...new Set(BOARDS.map(b => b.socket))].map(s => `<optgroup label="Socket ${s}, ${BOARDS.find(b => b.socket === s).ram}">`
@@ -96,7 +107,7 @@
   $('family').addEventListener('change', () => {
     const list = MODELS.filter(m => m.family === $('family').value), q = model().quant;
     S.model = (list.find(m => m.quant === q) || list.find(m => m.quant === 'UD-IQ4_XS') || list.find(m => m.bits === 4)).id;
-    fillModel(); render();
+    fillModel(); fillSpeed(); render();
   });
   $('model').addEventListener('change', () => { S.model = $('model').value; render(); });
   $('ramP').addEventListener('change', () => { if ($('ramP').value) { S.mts = +$('ramP').value; const b = boardOf(S); if (b) fit(S, b); $('mts').value = S.mts; render(); } });
@@ -274,15 +285,18 @@
       $('hero').innerHTML = `<p class="err">Le modèle ne tient pas dans cette configuration.</p><p>Il faut loger ${fmt(r.total)} Go. Ajoutez de la VRAM, de la RAM ou un SSD.</p>`;
     } else {
       const b = r.best, sens = sensitivity(cfg, r.tps), read = r.items.reduce((s, i) => s + i.read, 0), unused = chips.length - b.k;
-      const real = realistic(cfg.model, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
+      const real = estimate(cfg, r, S.text), span = (v, f) => [...new Set(v.map(f))].join(' à ');
+      const realFull = w.at ? estimate({ ...cfg, ctx: w.ctx }, full, S.text) : null;
       $('hero').innerHTML = `${P.on ? `<h2>Configuration ${NAMES[P.cur]}</h2>` : ''}<div class="heroes"><div><div class="hero">${speed(r.tps)} <span>tokens/s</span></div><p class="hint">Vitesse maximale</p></div>
         <div><div class="hero">${num(w.ctx)} <span>tokens</span></div><p class="hint">Fenêtre maximale</p></div></div>
-        ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b></p>
-        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum, ${!real.measured ? 'estimation : aucune mesure pour ce cas, la fourchette couvre toutes les mesures connues' : `d’après des mesures sur ${real.share[0] < real.share[1] ? 'deux moteurs' : 'un seul moteur'}. Indicatif`}.</p>` : ''}
+        ${real ? `<p style="margin:8px 0 0">Vitesse réaliste ${r.draft ? 'avec' : 'sans'} brouillon : <b>${span(real.speed, speed)} tokens/s</b> <span class="level ${real.level}">${LEVELS[real.level]}</span></p>
+        <p class="hint">${span(real.share, x => fmt(x * 100, 0))} % du maximum${real.engine ? ' à brouillon égal' : ''}, <span id="basis"></span></p>` : ''}
         <div class="facts"><div><b>${r.draft ? draftName(r) : 'Aucun'}</b><span>décodage spéculatif</span></div>
         <div><b>${sens[0].name.replace(/ \(.*/, '')}</b><span>frein principal</span></div>
-        <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt</span></div></div>`;
-      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).</p>
+        <div><b>${fmt(full.prefill.tps, 0)} tokens/s</b><span>lecture du prompt, au maximum</span></div>
+        ${real?.read ? `<div><b>${span(real.read.speed, v => fmt(v, 0))} tokens/s</b><span>lecture réaliste, contexte court</span></div>` : ''}</div>`;
+      if (real) $('basis').textContent = real.basis; // contient des noms de moteurs venus d'un fichier : texte seulement
+      $('more').innerHTML = `<p style="margin:12px 0 0">${!r.draft ? 'Aucun brouillon n’accélère cette configuration. ' : ''}La vitesse maximale est donnée pour un contexte court (${num(SHORT_CTX)} tokens). ${WHY[w.reason]} Fenêtre pleine : ${speed(full.tps)} tokens/s (${full.tps / r.tps > 0.9995 ? 'aucune baisse' : '−' + fmt((1 - full.tps / r.tps) * 100) + ' %'}).${realFull ? ` Vitesse réaliste à ${num(w.ctx)} tokens : ${span(realFull.speed, speed)} tokens/s (${LEVELS[realFull.level]}).` : ''}</p>
         <div class="facts"><div><b>${seconds(full.prefill.time)}</b><span>pour lire la fenêtre pleine</span></div>
         <div><b>${full.prefill.limit}</b><span>frein à la lecture du prompt</span></div></div>
         <div class="facts"><div><b>${fmt(b.time * 1000 / r.tokens, 2)} ms</b><span>par token</span></div>
@@ -438,7 +452,7 @@
       ${xt.map(v => `<text x="${X(v)}" y="${H - B + 18}" text-anchor="middle">${fmt(v, 0)}</text>`).join('')}
       <text x="4" y="12">Tokens/s</text><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${xTitle}</text>
       ${line && line.length > 1 ? `<path class="best" d="${line.map((p, i) => (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join('')}"/>` : ''}
-      ${[...pts].sort((a, b) => b.rank - a.rank).map(p => `<g class="${p.dim ? 'dim' : ''}" data-tip="${p.tip}" ${p.dim ? '' : `tabindex="0" role="img" aria-label="${p.tip}"`}>${mark(X(p.x), Y(p.y), p.color, p.shape, p.ring, p.count)}<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="13" fill="transparent"/></g>`).join('')}
+      ${[...pts].sort((a, b) => b.rank - a.rank).map(p => `<g class="${p.dim ? 'dim' : ''} ${p.level || ''}" data-tip="${p.tip}" ${p.dim ? '' : `tabindex="0" role="img" aria-label="${p.tip}"`}>${mark(X(p.x), Y(p.y), p.color, p.shape, p.ring, p.count)}<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="13" fill="transparent"/></g>`).join('')}
       ${names.join('')}</svg>`;
   }
 
@@ -472,11 +486,18 @@
     return ways;
   }
   const solved = new Map(); // vitesses déjà calculées : changer de budget, de filtre ou de largeur est immédiat
-  function tpsOf(cfg) {
-    const key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v));
-    if (!solved.has(key)) { if (solved.size > 3000) solved.clear(); const r = solve(cfg); solved.set(key, r.ok ? r.tps : 0); }
+  /* { tps, level, range } : le maximum, ou la vitesse réaliste (valeur du milieu, avec sa fourchette et son niveau de confiance). */
+  function speedOf(cfg) {
+    const real = pref.kind === 'real', key = JSON.stringify(cfg, (k, v) => (k === 'model' || k === 'gpu' ? v.id : v)) + (real ? ' r' : '');
+    if (!solved.has(key)) {
+      if (solved.size > 3000) solved.clear();
+      const r = solve(cfg), e = real && r.ok ? estimate(cfg, r, cfg.text) : null;
+      solved.set(key, { tps: !r.ok ? 0 : e ? e.mid : r.tps, level: e?.level || '', range: e?.speed });
+    }
     return solved.get(key);
   }
+  const levelNote = x => (x.level ? ` (réaliste : ${[...new Set(x.range.map(speed))].join(' à ')}, ${LEVELS[x.level]})` : '');
+  const levelCell = x => (pref.kind === 'real' ? `<td>${x.level ? `<span class="level ${x.level}">${LEVELS[x.level]}</span>` : ''}</td>` : '');
 
   /* Onglet des prix : un graphique par quantité de VRAM totale. */
   // Bornes de VRAM totale, sans trou : toute quantité, même avec plusieurs cartes, tombe dans un groupe. Le titre vient des cartes affichées.
@@ -494,7 +515,7 @@
     clearTimeout(market.t);
     if (view !== 'price') return;
     const m = model();
-    $('mktSay').textContent = `Vitesse maximale de ${m.name} ${m.quant} avec les cartes cochées et le reste de votre configuration. Plus un point est haut et à gauche, meilleur est l’achat.`;
+    $('mktSay').textContent = `Vitesse ${pref.kind === 'real' ? 'réaliste' : 'maximale'} de ${m.name} ${m.quant} avec les cartes cochées et le reste de votre configuration. Plus un point est haut et à gauche, meilleur est l’achat.`;
     // Plusieurs cartes : seulement celles qui ont un prix, avec une nouvelle carte mère si les ports manquent.
     const room = roomFor(), items = [];
     for (const n of [1, 2, 3, 4]) if (shown['n' + n]) for (const g of GPUS) {
@@ -503,7 +524,7 @@
       for (const way of bridgeWays(gpus)) items.push({ g, n, up, way, link: n > 1 ? way.link : !!g.bridge, price: p ? p.price * n + up.price + way.price : null, cfg: config(gpus, { ...S, ...up.set, bridge: way.bridge }) });
     }
     let next = performance.now() + 700;
-    chunks(market, items, x => ({ ...x, tps: tpsOf(x.cfg) }), (n, list) => {
+    chunks(market, items, x => ({ ...x, ...speedOf(x.cfg) }), (n, list) => {
       if (performance.now() > next) { speeds = list; drawMarket(); next = performance.now() + 1500; }
       $('mktState').textContent = `Calcul en cours : ${n} choix sur ${items.length}`;
     }, list => { speeds = list; drawMarket(); });
@@ -523,8 +544,8 @@
       const box = document.createElement(hi < 16 ? 'div' : 'section'); if (hi >= 16) box.className = 'card';
       box.innerHTML = `<h2>${title} de VRAM</h2><div class="plot"></div>${slow.length ? `<p class="hint">Le modèle ne tient pas avec : ${slow.join(', ')}.</p>` : ''}${none.length ? `<p class="hint">Sans prix d’occasion trouvé : ${none.join(', ')}.</p>` : ''}`;
       $(hi < 16 ? 'mktLow' : 'mkt').append(box);
-      const pts = priced.filter(x => x.tps).map(({ g, n, tps, up, way, link, price }) => ({ x: price, y: tps, count: n, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: link, name: title1({ g, n, link }),
-        tip: `${title1({ g, n, link })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n === 1 ? ` Pont ${g.bridgeName} possible.` : link ? ` Avec ${way.text} (${euro(way.price)}).` : PRICES.bridgeOf(g.name) ? ' Sans pont.' : ' Sans pont : aucun prix trouvé pour lui.'}` }));
+      const pts = priced.filter(x => x.tps).map(({ g, n, tps, level, range, up, way, link, price }) => ({ x: price, y: tps, level, count: n, color: BRAND[g.vendor], shape: SHAPE[g.segment], ring: link, name: title1({ g, n, link }),
+        tip: `${title1({ g, n, link })}, ${vramOf(g) * n} Go : ${speed(tps)} tokens/s${levelNote({ level, range })} pour ${euro(price)}.${up.parts.length ? ` Avec ${up.parts.join(', ')} (${euro(up.price)}).` : ''} ${priceText(priceOf(g))}${n > 1 ? ' par carte' : ''}.${!g.bridge ? '' : n === 1 ? ` Pont ${g.bridgeName} possible.` : link ? ` Avec ${way.text} (${euro(way.price)}).` : PRICES.bridgeOf(g.name) ? ' Sans pont.' : ' Sans pont : aucun prix trouvé pour lui.'}` }));
       const best = new Set(frontier(pts)); for (const p of pts) p.rank = (best.has(p) ? 0 : 1e6) - p.y / p.x;
       if (pts.length) draw.push(() => scatter(box.children[1], pts, { label: `Vitesse selon le prix, cartes de ${title}` }));
       else box.children[1].remove();
@@ -532,9 +553,9 @@
     draw.forEach(f => f());
     const rows = [...list].sort((a, b) => size(b) - size(a) || b.tps - a.tps), cell = v => `<td class="n">${v ? euro(v) : ''}</td>`;
     $('mktSum').textContent = `${n} choix sur ${list.length}`;
-    $('mktTable').innerHTML = '<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th><th class="n">Leboncoin, une carte</th><th class="n">eBay, une carte</th><th class="n">Prix total</th><th>Source eBay</th></tr></thead><tbody>' + rows.map(({ g, n, up, link, tps, price }) => {
+    $('mktTable').innerHTML = `<thead><tr><th>Carte</th><th>Gamme</th><th>Pont</th><th class="n">VRAM</th><th class="n">Tokens/s</th>${pref.kind === 'real' ? '<th>Confiance</th>' : ''}<th class="n">Leboncoin, une carte</th><th class="n">eBay, une carte</th><th class="n">Prix total</th><th>Source eBay</th></tr></thead><tbody>` + rows.map(({ g, n, up, link, tps, level, price }) => {
       const p = priceOf(g) || {};
-      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.set.board === S.board ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${n > 1 ? (link ? 'compris' : 'sans') : g.bridgeName}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
+      return `<tr><td>${n > 1 ? n + ' × ' : ''}${g.vendor} ${g.name}${up.parts.length ? ' + ' + (up.set.board === S.board ? 'processeurs' : 'carte mère') : ''}</td><td>${g.segment === 'pro' ? 'Pro' : 'Gamer'}</td><td>${n > 1 ? (link ? 'compris' : 'sans') : g.bridgeName}</td><td class="n">${vramOf(g) * n} Go</td><td class="n">${tps ? speed(tps) : 'ne tient pas'}</td>${levelCell({ level })}${cell(p.lbc)}${cell(p.ebay)}<td class="n">${price !== null ? euro(price) : 'non trouvé'}</td><td>${p.ebay ? `${p.source}, ${p.sold ? 'ventes conclues' : 'prix demandés'}` : ''}</td></tr>`;
     }).join('') + '</tbody>';
   }
   $('mktSmall').addEventListener('toggle', drawMarket);
@@ -555,7 +576,7 @@
   function buy() {
     clearTimeout(buy.t);
     if (!$('sensBox').open || $('sensCard').hidden || view !== 'calc') return;
-    const budget = +$('budget').value, own = cards(S), base = solve(config(own, S)).tps, items = [];
+    const budget = +$('budget').value, own = cards(S), now = speedOf(config(own, S)), base = now.tps, items = [];
     const resale = own.every(({ gpu }) => priceOf(gpu)) ? own.reduce((s, { gpu, count }) => s + priceOf(gpu).price * count, 0) : null;
     const put = (kind, name, cost, cfg, sure = true, text = '') => { if (cost <= budget) items.push({ kind, name, cost, cfg, sure, more: text }); };
     const board = boardOf(S), moves = boardMoves(), room = roomFor(moves);
@@ -594,7 +615,7 @@
       const cost = p => (p.cost < 0 ? `${euro(-p.cost)} récupérés` : euro(p.cost));
       const doubt = p => (p.sure ? '' : ', prix peu sûr');
       const pts = list.filter(p => p.tps > base * 1.005).map(p => ({ ...p, x: Math.max(0, p.cost), y: p.tps, color: BUY[p.kind][1], shape: BUY[p.kind][2],
-        text: verb[p.kind] + (p.more || p.name), tip: `${verb[p.kind]}${p.more || p.name} : ${speed(p.tps)} tokens/s (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
+        text: verb[p.kind] + (p.more || p.name), tip: `${verb[p.kind]}${p.more || p.name} : ${speed(p.tps)} tokens/s${levelNote(p)} (+${fmt((p.tps / base - 1) * 100, 0)} %), ${cost(p)}${doubt(p)}` }));
       if (!pts.length && busy) { $('buySay').textContent = busy; return; }
       if (!pts.length) { $('buySay').textContent = 'Aucun achat dans ce budget n’accélère cette configuration.'; $('buy').innerHTML = $('buyTable').innerHTML = ''; return; }
       // La ligne ne garde que les paliers d'au moins 2 %, pour ne pas payer plus cher un gain invisible.
@@ -602,26 +623,111 @@
       const value = best.reduce((a, p) => (worth(p) > worth(a) ? p : a)), fastest = best[best.length - 1];
       for (const p of pts) { p.dim = !on.has(p); p.rank = p.dim ? 1e6 - p.y : -p.y; }
       $('buySay').innerHTML = `Meilleur rapport gain/prix : <b>${value.text}</b>, +${fmt((value.y / base - 1) * 100, 0)} % (${cost(value)}${doubt(value)}).${fastest === value ? '' : ` Le plus rapide dans ce budget : <b>${fastest.text}</b>, +${fmt((fastest.y / base - 1) * 100, 0)} % (${cost(fastest)}${doubt(fastest)}).`}${busy ? ` <span class="sub">${busy}</span>` : ''}`;
-      scatter($('buy'), [...pts.filter(p => p.dim).map(p => ({ ...p, name: '' })), ...pts.filter(p => !p.dim), { ...start, color: 'var(--ink)', shape: 'circle', name: 'Actuel', rank: -Infinity, tip: `Configuration actuelle : ${speed(base)} tokens/s` }],
+      scatter($('buy'), [...pts.filter(p => p.dim).map(p => ({ ...p, name: '' })), ...pts.filter(p => !p.dim), { ...start, color: 'var(--ink)', shape: 'circle', name: 'Actuel', level: now.level, rank: -Infinity, tip: `Configuration actuelle : ${speed(base)} tokens/s${levelNote(now)}` }],
         { label: 'Vitesse obtenue selon le prix de l’achat', H: 360, line: [start, ...best], xTitle: 'Prix de l’achat d’occasion (€)' });
-      $('buyTable').innerHTML = '<thead><tr><th>Meilleurs achats</th><th class="n">Prix</th><th class="n">Tokens/s</th><th class="n">Gain</th></tr></thead><tbody>'
-        + best.map(p => `<tr class="${p === value ? 'on' : ''}"><td style="white-space:normal">${p.text}</td><td class="n">${cost(p)}${doubt(p)}</td><td class="n">${speed(p.y)}</td><td class="n">+${fmt((p.y / base - 1) * 100, 0)} %</td></tr>`).join('') + '</tbody>';
+      $('buyTable').innerHTML = `<thead><tr><th>Meilleurs achats</th><th class="n">Prix</th><th class="n">Tokens/s</th>${pref.kind === 'real' ? '<th>Confiance</th>' : ''}<th class="n">Gain</th></tr></thead><tbody>`
+        + best.map(p => `<tr class="${p === value ? 'on' : ''}"><td style="white-space:normal">${p.text}</td><td class="n">${cost(p)}${doubt(p)}</td><td class="n">${speed(p.y)}</td>${levelCell(p)}<td class="n">+${fmt((p.y / base - 1) * 100, 0)} %</td></tr>`).join('') + '</tbody>';
     };
-    chunks(buy, items, x => ({ ...x, tps: tpsOf(x.cfg) }), (n, out) => { if (performance.now() > next) { draw(out, `Calcul en cours : ${n} achats sur ${items.length}.`); next = performance.now() + 700; } }, list => draw(list));
+    chunks(buy, items, x => ({ ...x, ...speedOf(x.cfg) }), (n, out) => { if (performance.now() > next) { draw(out, `Calcul en cours : ${n} achats sur ${items.length}.`); next = performance.now() + 700; } }, list => draw(list));
   }
   $('sensBox').addEventListener('toggle', buy); $('budget').addEventListener('change', buy); $('buyMax').addEventListener('change', buy);
   addEventListener('resize', () => { clearTimeout(scatter.t); scatter.t = setTimeout(() => { drawMarket(); buy(); }, 200); });
 
-  /* Onglets : le modèle et le reste de la machine se règlent à gauche dans les deux. */
+  /* ---- Vitesse des graphiques d'achat, et moteur de référence ---- */
+  const speedPicks = [...document.querySelectorAll('select.speedKind')];
+  function fillSpeed() {
+    for (const el of speedPicks) el.value = pref.kind;
+    const names = MESURES.engines(analysed, model()), el = $('engine');
+    el.replaceChildren(...[['', 'Automatique'], ...names.map(n => [n, n]), ['-', 'Valeurs du calculateur, sans les mesures']].map(([v, t]) => new Option(t, v)));
+    if (![...el.options].some(o => o.value === pref.engine)) pref.engine = '';
+    el.value = pref.engine;
+    $('engineBox').hidden = !names.length;
+  }
+  for (const el of speedPicks) el.addEventListener('change', () => { pref.kind = el.value; savePref(); fillSpeed(); render(); });
+  $('engine').addEventListener('change', () => { pref.engine = $('engine').value; savePref(); solved.clear(); render(); });
+
+  /* ---- Mes mesures ---- */
+  const errors = list => { $('mesErr').replaceChildren(...list.map(t => { const p = document.createElement('p'); p.className = 'err'; p.textContent = t; return p; })); };
+  function drawMeasures() {
+    const n = data.mesures.length, good = analysed.filter(a => a.ok).length;
+    $('mesState').textContent = `${origin === 'site' ? 'Mesures du site' : origin === 'file' ? 'Fichier importé' : 'Mesures du site ou importées, plus les vôtres'} : ${n ? `${plural(n, 'mesure')}, dont ${good} comparable${good > 1 ? 's' : ''}` : 'aucune mesure'}.`;
+    $('mesBack').disabled = origin === 'site'; $('mesSave').disabled = !n;
+    MESURES.fillTable(document, $('mesTable'), analysed);
+  }
+  function use(next, from) {
+    data = next; origin = from; analysed = MESURES.analyse(data.mesures); solved.clear();
+    fillSpeed(); drawMeasures(); render();
+  }
+  $('mesImport').addEventListener('click', () => $('mesFile').click());
+  $('mesFile').addEventListener('change', async () => {
+    const file = $('mesFile').files[0]; $('mesFile').value = '';
+    if (!file) return;
+    const res = file.size > 2e6 ? { ok: false, errors: ['Le fichier est trop gros (2 Mo au plus).'] } : MESURES.read(await file.text().catch(() => ''));
+    errors(res.ok ? [] : ['Fichier refusé. Les mesures précédentes restent en place.', ...res.errors]);
+    if (res.ok) use(res.data, 'file');
+  });
+  const siteData = () => site || MESURES.empty(data.genere_le);
+  $('mesBack').addEventListener('click', () => { errors(siteError); use(siteData(), 'site'); });
+  $('mesSave').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = 'mesures.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  async function loadSite() {
+    let res;
+    try { const got = await fetch('mesures.json', { cache: 'no-cache' }); if (!got.ok) return; res = MESURES.read(await got.text()); } catch { return; /* fichier absent, ou page ouverte depuis le disque */ }
+    if (!res.ok) { siteError = ['Le fichier mesures.json du site est invalide : il est ignoré.', ...res.errors]; errors(siteError); return; }
+    site = res.data;
+    if (origin === 'site') use(site, 'site');
+  }
+
+  /* ---- Connecteur : mesure le moteur de l'utilisateur avec la configuration décrite à gauche. ---- */
+  opts($('cxType'), Object.entries(KINDS).map(([id, k]) => [k.name, id]));
+  $('cxType').addEventListener('change', () => { $('cxUrl').value = KINDS[$('cxType').value].url; });
+  $('cxUrl').value = KINDS.llamacpp.url;
+  let running = null;
+  $('cxRun').addEventListener('click', async () => {
+    if (running) return running.abort();
+    const say = t => { $('cxState').textContent = t; };
+    const setup = structuredClone(S), cfg = config(cards(setup), setup), type = $('cxType').value;
+    if (!cfg.gpus.length) return say('Ajoutez d’abord vos cartes graphiques à gauche : la mesure est rangée avec votre matériel.');
+    const usage = $('cxUsage').value, method = $('cxDraft').value;
+    running = new AbortController(); $('cxRun').textContent = 'Arrêter';
+    try {
+      const got = await CONNECTEUR.measure({ type, url: $('cxUrl').value, model: $('cxModel').value.trim(), key: $('cxKey').value, usage, signal: running.signal, progress: say });
+      if (got.draft && method === 'aucun') throw new Error('Le moteur utilise un brouillon : choisissez lequel dans « Brouillon du moteur », puis relancez.');
+      const r = solve({ ...cfg, ctx: got.ctx, text: null, mtp: { on: false } });
+      const placement = $('cxPlace').value || (r.ok ? MESURES.placementOf(r) : 'vram+ram+ssd');
+      const name = $('cxName').value.trim() || (type === 'openai' ? 'moteur sur mesure' : KINDS[type].name);
+      const on = plug(cfg.gpus, setup), slotList = on.slots || cfg.gpus.flatMap(c => Array(c.count).fill([setup.gen, setup.lanes]));
+      const measure = CONNECTEUR.toMeasure(got, { type, name, date: new Date().toISOString().slice(0, 10), model: cfg.model, usage, method, placement: placement === 'ram' ? 'vram+ram' : placement,
+        cards: cfg.gpus, slots: slotList, ram: { gio: setup.ram, mts: setup.mts, canaux: setup.ch }, cpu: `${setup.cores} cœurs, ${setup.ghz} GHz`, ssd: setup.ssd * setup.ssdN });
+      const next = { ...data, mesures: [...data.mesures, measure] }, check = MESURES.read(JSON.stringify(next));
+      if (!check.ok) throw new Error(check.errors[0]);
+      errors([]); use(check.data, 'mine');
+      const last = analysed[analysed.length - 1];
+      say(`Mesuré : ${speed(got.ecriture.mediane)} tokens/s.${last.ok ? ` ${fmt(last.share[1] * 100, 0)} % du maximum calculé.` : ` Non comparable : ${last.reason}`}${method !== 'aucun' && !got.draft ? ' Ce moteur ne donne pas les compteurs du brouillon.' : ''} Téléchargez mesures.json pour la garder.`);
+    } catch (e) {
+      say(e.name === 'AbortError' ? 'Mesure arrêtée.' : e.message);
+    } finally { running = null; $('cxRun').textContent = 'Mesurer'; }
+  });
+
+  /* Onglets : le modèle et le reste de la machine se règlent à gauche dans les trois. */
+  const TABS = { calc: ['tabCalc', 'calcPane'], price: ['tabPrice', 'pricePane'], mes: ['tabMes', 'mesPane'] };
   function show(v) {
     view = v;
-    for (const [id, pane, on] of [['tabCalc', 'calcPane', v === 'calc'], ['tabPrice', 'pricePane', v === 'price']]) { $(id).setAttribute('aria-selected', on); $(id).tabIndex = on ? 0 : -1; $(pane).hidden = !on; }
-    $('gpuSec').hidden = $('cmpOn').hidden = v === 'price';
+    for (const [k, [id, pane]] of Object.entries(TABS)) { $(id).setAttribute('aria-selected', k === v); $(id).tabIndex = k === v ? 0 : -1; $(pane).hidden = k !== v; }
+    $('gpuSec').hidden = v === 'price'; $('cmpOn').hidden = v !== 'calc';
     try { localStorage.setItem(KEY + '-tab', v); } catch { /* stockage indisponible */ }
     render();
   }
-  $('tabCalc').addEventListener('click', () => show('calc')); $('tabPrice').addEventListener('click', () => show('price'));
-  document.querySelector('.tabs').addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { show(view === 'calc' ? 'price' : 'calc'); $(view === 'calc' ? 'tabCalc' : 'tabPrice').focus(); } });
+  for (const [k, [id]] of Object.entries(TABS)) $(id).addEventListener('click', () => show(k));
+  document.querySelector('.tabs').addEventListener('keydown', e => {
+    const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+    if (!step) return;
+    const keys = Object.keys(TABS), next = keys[(keys.indexOf(view) + step + keys.length) % keys.length];
+    show(next); $(TABS[next][0]).focus();
+  });
 
   /* Sections dépliées : gardées d'une visite à l'autre. */
   const OPEN = KEY + '-open', boxes = [...document.querySelectorAll('details[id]')];
@@ -635,6 +741,8 @@
     if (t) { tip.textContent = t.dataset.tip; tip.style.left = Math.min(e.clientX + 12, innerWidth - 230) + 'px'; tip.style.top = e.clientY + 16 + 'px'; }
   });
   let first = 'calc';
-  try { if (localStorage.getItem(KEY + '-tab') === 'price') first = 'price'; } catch { /* stockage indisponible */ }
+  try { const t = localStorage.getItem(KEY + '-tab'); if (t in TABS) first = t; } catch { /* stockage indisponible */ }
+  fillSpeed(); drawMeasures();
   show(first);
+  loadSite();
 })();

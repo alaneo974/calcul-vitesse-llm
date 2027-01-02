@@ -1,6 +1,7 @@
 // node test.mjs
 import assert from 'node:assert/strict';
-import './gpus.js'; import './boards.js'; import './prices.js'; import './engine.js';
+import { readFileSync } from 'node:fs';
+import './gpus.js'; import './boards.js'; import './prices.js'; import './engine.js'; import './mesures.js'; import './connecteur.js';
 const { MODELS, DEFAULT_MODEL, solve, workload, simplex, GIB } = globalThis.LLM, GPUS = globalThis.GPUS, model = DEFAULT_MODEL;
 // Cartes de moins de 400 Go/s : retirées du site, gardées ici car des mesures de la communauté et des cas limites s'appuient dessus.
 const OLD_ROWS = [
@@ -17,15 +18,17 @@ const cfg = (gpus, o = {}) => ({ model, ctx: 8192, gpus: gpus.map(([n, c]) => ({
 const near = (a, b, tol = 1e-6) => assert(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 const noRam = { ram: { gib: 0, mts: 6000, channels: 2 } }, noSsd = { ssd: { bw: 0, count: 1 } };
 const test = (n, f) => { f(); console.log('ok  ' + n); };
+const atest = async (n, f) => { await f(); console.log('ok  ' + n); };
 
 test('la somme des blocs = taille réelle du GGUF (93,661 Go)', () =>
   near(model.file, 93.661335, 1e-5));
-test('4 modèles, uniquement en 3 et 4 bits, tailles = fichiers publiés', () => {
-  const pub = { 'qwen3.8-flash-next': [83.63, 89.46, 93.67, 111.33], 'qwen4-35b-a3b': [28.735, 29.809, 30.881, 32.037, 33.102, 34.176, 35.185, 36.239],
-    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659], 'mistral-5-nano': [41.400, 49.906, 53.383] };
-  assert.equal(new Set(MODELS.map(m => m.id)).size, 24);
+test('5 modèles, en 3 et 4 bits (une exception en 1 bit), tailles = fichiers publiés', () => {
+  const pub = { 'muse-glimmer-1.5-30b': [13.124, 13.354, 14.115, 12.628, 13.442, 15.679, 15.686, 15.686], 'qwen3.8-flash-next': [66.38, 83.63, 89.46, 93.67, 111.33], 'qwen4-35b-a3b': [28.735, 29.809, 30.881, 32.037, 33.102, 34.176, 35.185, 36.239],
+    'qwen3.8-27b': [10.935, 12.041, 13.146, 14.353, 15.358, 16.056, 16.564, 17.541, 17.659], 'mistral-5-nano': [37.009, 41.400, 49.906, 53.383] };
+  assert.equal(new Set(MODELS.map(m => m.id)).size, 34);
+  assert.deepEqual(MODELS.filter(m => m.bits < 3).map(m => m.quant), ['UD-IQ1_S']); assert(DEFAULT_MODEL.quant === 'UD-IQ4_XS');
   for (const [f, sizes] of Object.entries(pub)) { const ms = MODELS.filter(m => m.family === f); assert.equal(ms.length, sizes.length);
-    ms.forEach((m, i) => { assert([3, 4].includes(m.bits)); near(m.file, sizes[i], 1.2e-3); }); } });
+    ms.forEach((m, i) => { assert([3, 4].includes(m.bits) || m.quant === 'UD-IQ1_S'); near(m.file, sizes[i], 1.2e-3); }); } });
 const pick = (f, q) => MODELS.find(m => m.family === f && m.quant === q);
 test('Qwen3.8-27B dense : tout est lu à chaque token (à la main)', () => {
   const model = pick('qwen3.8-27b', 'UD-IQ4_XS'), r = solve(cfg([['RTX 5090', 1]], { ...noRam, ...noSsd, model }));
@@ -301,7 +304,7 @@ test('brouillon en bloc : une passe du brouillon, une du modèle (à la main)', 
 test('le brouillon retenu est le plus rapide de tous les choix possibles', () => {
   for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const g of [[], [['RTX 4060', 1]], [['RTX 5090', 1]], [['RX 6800', 2]]]) for (const text of Object.keys(LLM.TEXTS)) {
     const c = cfg(g, { model }), r = solve({ ...c, text }); assert(r.ok && r.tps >= r.plain);
-    if (text === 'code') for (const block of [false, true]) for (let n = 1; n <= (block ? 15 : 7); n++)
+    if (text === 'code') for (const block of [false, true]) for (let n = 1; model.accept.code[block ? 'block' : 'mtp'] && n <= (block ? 15 : 7); n++)
       assert(solve({ ...c, mtp: { on: true, block, n, accept: LLM.chance(model.accept[text][block ? 'block' : 'mtp']) } }).tps <= r.tps * 1.005, `${model.id} ${block} ${n}`); } });
 test('décodage spéculatif : seules les méthodes cochées servent, et les deux ensemble donnent la plus rapide', () => {
   for (const model of MODELS.filter(m => ['UD-IQ4_XS', 'UD-Q4_K_XL'].includes(m.quant))) for (const text of Object.keys(LLM.TEXTS)) {
@@ -325,6 +328,98 @@ test('vitesse réaliste : toujours donnée, mesurée ou estimée', () => {
   check(model, run({}, [['RTX 5070', 1]]), 'chat', false, 0.50, 0.85);
   for (const m of [pick('qwen4-35b-a3b', 'UD-IQ3_S'), pick('qwen3.8-flash-next', 'UD-Q4_K_XL')]) check(m, run({ model: m, text: 'chat' }), 'chat', false, 0.32, 0.77);
   for (const m of MODELS) for (const g of [[], [['RTX 3090', 1]]]) { const r = run({ model: m, text: 'json' }, g); assert.equal(!!realistic(m, r, 'json'), r.ok); } });
+/* ---- Mesures réelles. Tout ce qui suit est FICTIF : des chiffres inventés pour les tests, jamais à publier dans mesures.json. ---- */
+const M = globalThis.MESURES, C = globalThis.CONNECTEUR, Q4 = pick('qwen4-35b-a3b', 'UD-Q4_K_M');
+const fake = (o = {}) => ({
+  id: o.id ?? 'fictif-' + Math.random(), date: '2027-01-01', moteur: { nom: 'moteur fictif', version: null },
+  modele: { famille: 'qwen4-35b-a3b', nom: 'FICTIF', quant: 'UD-Q4_K_M', bits: 4, octets: null },
+  materiel: { cartes: [{ nom: 'RX 6800', nombre: 2, pcie: [{ gen: 4, lignes: 8 }, { gen: 4, lignes: null }] }], ram: { gio: 16, mts: 5600, canaux: 2 }, cpu: 'Ryzen 5 7600', ssd: { go_s: null } },
+  placement: 'vram', contexte: 4096, usage: 'conversation', brouillon: { methode: 'aucun', proposes_par_passe: null, gardes_par_passe: null },
+  ecriture: { mediane: 50, bas: 48, haut: 52, essais: 3 }, lecture: null, parallele: 1, source: 'FICTIF', ...o,
+});
+const file = (...mesures) => JSON.stringify({ format: 'mesures-llm', version: 1, genere_le: '2027-01-02', mesures });
+const page = (o = {}) => ({ model: Q4, ctx: 4096, gpus: [{ gpu: gpu('RX 6800'), count: 2 }], ram: { gib: 16, mts: 5600, channels: 2 }, ssd: { bw: 7.4, count: 1 }, cpu: { tflops: 1.28 }, text: 'chat',
+  sys: { ...sys, pcieGen: 4, pcieLanes: 8, bridge: false, vramReserve: 0.5, ramReserve: 4 }, ...o });
+const est = (list, c = page(), opts) => { const r = solve(c); return { r, e: M.estimate(M.analyse(list), c, r, c.text, opts) }; };
+const mtp = (proposes, gardes) => ({ methode: 'mtp', proposes_par_passe: proposes, gardes_par_passe: gardes });
+
+test('mesures : fichier valide (champs facultatifs, valeurs null), et mesures.json du site vide', () => {
+  const ok = M.read(file(fake({ partage: 'parallele', reflexion: true, lecture: { mediane: 900, bas: null, haut: null, essais: null, jetons: null } }),
+    fake({ partage: null, materiel: { cartes: [{ nom: 'RX 6800', nombre: 2, pcie: null }], ram: { gio: null, mts: null, canaux: null }, cpu: null, ssd: { go_s: null } }, ecriture: { mediane: 50, bas: null, haut: null, essais: null } })));
+  assert(ok.ok, String(ok.errors)); assert(M.analyse(ok.data.mesures).every(a => a.ok));
+  const site = M.read(readFileSync(new URL('./mesures.json', import.meta.url), 'utf8')); assert(site.ok); assert.equal(site.data.mesures.length, 0); });
+test('mesures : l’exemple de MESURES.md est valide et comparable', () => {
+  const example = readFileSync(new URL('./MESURES.md', import.meta.url), 'utf8').match(/```json\n([\s\S]*?)```/)[1], res = M.read(example);
+  assert(res.ok, String(res.errors)); const [a] = M.analyse(res.data.mesures); assert(a.ok, a.reason); });
+test('mesures : fichier invalide ou absent, refusé avec des erreurs en français', () => {
+  for (const bad of [undefined, null, '', '{', '[]', '{"format":"autre"}', file().replace('"version":1', '"version":2'), 'x'.repeat(3e6),
+    file(fake({ id: 'a' }), fake({ id: 'a' })), file(fake({ placement: 'disque' })), file(fake({ date: '2027-02-30' })), file(fake({ ecriture: { mediane: -1, bas: null, haut: null, essais: null } })),
+    file(fake({ ecriture: { mediane: 50, bas: 60, haut: null, essais: null } })), file(fake({ brouillon: mtp(3, 4.5) })), file(fake({ brouillon: mtp(3, 0.5) })), file(fake({ reflexion: 'oui' })),
+    file({ ...fake(), inconnu: 1 }), file(fake()).replace('"parallele":1', '"parallele":"1"'), file(fake()).replace('"source":"FICTIF"', '"__proto__":{"x":1},"source":null')]) {
+    const r = M.read(bad); assert(!r.ok && r.errors.length && r.errors.every(e => typeof e === 'string' && e.length < 300), String(bad).slice(0, 80)); }
+  const { id, ...sans } = fake(); assert.match(M.read(file(sans)).errors[0], /mesures\[0\]\.id : champ absent/);
+  assert(M.read(file(...Array.from({ length: 30 }, () => ({})))).errors.length <= 9); });
+test('mesures : modèle, quantification, carte ou matériel inconnus : « non comparable » avec la raison, sans planter', () => {
+  const m = o => ({ modele: { famille: 'qwen4-35b-a3b', nom: null, quant: 'UD-Q4_K_M', bits: 4, octets: null, ...o } });
+  const cases = [[m({ famille: 'constructor' }), /Famille/], [m({ quant: 'toString' }), /Quantification/], [m({ bits: 3 }), /Bits/], [m({ octets: 5e9 }), /taille/],
+    [{ materiel: { cartes: [{ nom: 'GTX 980', nombre: 1, pcie: null }], ram: { gio: null, mts: null, canaux: null }, cpu: null, ssd: { go_s: null } } }, /Carte absente/],
+    [{ parallele: 4 }, /requêtes/], [{ placement: 'vram+ram' }, /Placement différent/], [{ brouillon: mtp(null, null) }, /proposes_par_passe/],
+    [{ ecriture: { mediane: 5000, bas: null, haut: null, essais: null } }, /au-dessus du maximum/]];
+  for (const [o, why] of cases) { const data = M.read(file(fake(o))); assert(data.ok, JSON.stringify(o) + data.errors); const [a] = M.analyse(data.data.mesures); assert(!a.ok); assert.match(a.reason, why); }
+  const bad = M.analyse([fake(m({ famille: 'inconnue' }))]); assert.equal(M.estimate(bad, page(), solve(page()), 'chat').level, 'proche'); });
+test('mesures : sans mesure comparable, exactement les vitesses réalistes d’avant', () => {
+  for (const list of [[], [fake({ parallele: 2 })]]) for (const model of MODELS) for (const g of [[['RX 6800', 2]], [['RTX 5090', 1]], [['RTX 3090', 1]], []]) for (const text of ['chat', 'code', 'json']) {
+    const c = page({ model, text, gpus: g.map(([n, count]) => ({ gpu: gpu(n), count })) }), { r, e } = est(list, c), before = LLM.realistic(model, r, text);
+    if (!r.ok) { assert.equal(e, null); continue; }
+    assert.deepEqual(e.speed, before.speed); assert.deepEqual(e.share, before.share); assert(e.level !== 'mesure' && e.mid >= e.speed[0] * (1 - 1e-9) && e.mid <= e.speed[1] * (1 + 1e-9)); } });
+test('mesures : même configuration = « mesuré » ; NVIDIA ou autre génération jamais mesurées', () => {
+  const list = [fake()], { r, e } = est(list), [a] = M.analyse(list);
+  assert.equal(e.level, 'mesure'); near(a.share[1], 50 / a.max); assert(e.speed[0] < e.mid && e.mid < e.speed[1]); near(e.mid, a.share[1] * solve(page({ text: null })).tps);
+  for (const g of [['RTX 5090', 1], ['RTX 3090', 2], ['RX 7900 XTX', 1], ['RX 6800', 1]]) { const x = est(list, page({ gpus: [{ gpu: gpu(g[0]), count: g[1] }] })).e; assert(x && x.level !== 'mesure', g[0]); if (!g[0].startsWith('RX 6800')) assert.equal(x.level, 'estimation', g[0]); }
+  assert.equal(est(list, page({ gpus: [{ gpu: gpu('RX 6800 XT'), count: 2 }] })).e.level, 'proche'); });
+test('mesures : la part suit le contexte, et la lecture a la sienne', () => {
+  const at = (ctx, v, read) => fake({ contexte: ctx, ecriture: { mediane: v, bas: v, haut: v, essais: 1 }, lecture: { mediane: read, bas: null, haut: null, essais: null, jetons: ctx } });
+  const list = [at(4096, 60, 500), at(8000, 52, 500), at(30000, 49, 500)], A = M.analyse(list), share = ctx => { const c = page({ ctx }); return { e: M.estimate(A, c, solve(c), 'chat'), r: solve(c) }; };
+  for (const [i, ctx] of [4096, 8000, 30000].entries()) { const { e, r } = share(ctx); near(e.mid, A[i].share[1] * solve(page({ ctx, text: null })).tps); assert.equal(e.level, 'mesure'); near(e.read.speed[0], e.read.share[0] * r.prefill.tps); assert(e.read.share[1] < 0.9); }
+  const mid = share(5700).e.mid / solve(page({ ctx: 5700, text: null })).tps; assert(mid < A[0].share[1] && mid > A[1].share[1]);
+  assert.equal(share(262144).e.level, 'proche'); assert.equal(est([fake()]).e.read, null); });
+test('mesures : les moteurs ne sont pas mélangés', () => {
+  const other = fake({ moteur: { nom: 'autre fictif', version: null }, ecriture: { mediane: 20, bas: 20, haut: 20, essais: 1 } }), list = [fake(), fake(), other];
+  assert.deepEqual(M.engines(M.analyse(list), Q4), ['moteur fictif', 'autre fictif']);
+  const a = est(list).e, b = est(list, page(), { engine: 'autre fictif' }).e; assert.equal(a.engine, 'moteur fictif'); near(b.mid / a.mid, 0.4); assert(b.speed[1] < a.speed[0]); });
+test('mesures : à brouillon égal, le moteur et le brouillon sont séparés ; gardes compte le token du modèle', () => {
+  const a = M.analyse([fake({ brouillon: mtp(3, 2), ecriture: { mediane: 100, bas: 100, haut: 100, essais: 1 } })])[0];
+  assert(a.ok, a.reason); near(LLM.chance([2, 3]), a.mtp.accept); assert(a.max < a.best); near(a.share[1], 100 / a.max);
+  // Sans mesure en code : même efficacité du moteur, appliquée au brouillon avec le taux publié pour le code.
+  const { e } = est([a.m], page({ text: 'code' })); near(e.mid, a.share[1] * solve(page({ text: null, mtp: { on: true, block: false, n: 3, accept: LLM.chance(Q4.accept.code.mtp) } })).tps); assert.equal(e.level, 'proche');
+  const free = M.analyse([fake({ brouillon: { methode: 'ngramme', proposes_par_passe: 3, gardes_par_passe: 2 } })])[0]; assert(free.ok && free.max > a.max);
+  for (const methode of ['mixte', 'dflash2']) assert(M.analyse([fake({ brouillon: { methode, proposes_par_passe: 3, gardes_par_passe: 2 } })])[0].ok, methode); });
+test('mesures : texte piégé (HTML) affiché comme du texte', () => {
+  const trap = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+  const res = M.read(file(fake({ id: trap, moteur: { nom: trap, version: trap }, modele: { famille: trap, nom: trap, quant: trap, bits: 4, octets: null }, source: trap }), fake({ moteur: { nom: trap, version: null } })));
+  assert(res.ok);
+  const node = () => ({ children: [], textContent: '', append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; }, set innerHTML(v) { throw new Error('innerHTML'); } });
+  const table = node(), seen = []; M.fillTable({ createElement: node }, table, M.analyse(res.data.mesures));
+  (function walk(n) { if (n.textContent) seen.push(n.textContent); n.children.forEach(walk); })(table);
+  assert(seen.some(t => t.includes(trap)));
+  const e = est(res.data.mesures).e; assert.equal(e.engine, trap);
+  // La page ne met jamais le nom d'un moteur ni l'explication dans du HTML.
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8'); assert(!/\$\{[^}?]*\.(basis|engine)\s*\}/.test(app)); });
+await atest('connecteur : adresses locales seulement, et mesures au format (moteurs simulés)', async () => {
+  for (const ok of ['http://127.0.0.1:8080/', 'http://localhost:11434', 'http://192.168.1.20:5000/v1', 'http://[::1]:8080']) assert(C.localUrl(ok));
+  for (const no of ['https://example.com', 'http://8.8.8.8', 'http://127.0.0.1.example.com', 'ftp://127.0.0.1', 'http://u:p@127.0.0.1', 'rien']) assert.throws(() => C.localUrl(no), no);
+  const reply = body => ({ ok: true, json: async () => body }), timings = { predicted_per_second: 50, prompt_per_second: 900, prompt_n: 3000, predicted_n: 256, draft_n: 300, draft_n_accepted: 156 };
+  const stream = () => { let t = 0; const parts = [...Array(5)].map(() => 'data: {"choices":[{"delta":{"content":"a"}}]}\n\n').concat('data: {"choices":[],"usage":{"prompt_tokens":3000,"completion_tokens":101}}\n\ndata: [DONE]\n\n');
+    return { ok: true, body: { getReader: () => ({ read: async () => (t < parts.length ? { value: new TextEncoder().encode(parts[t++]), done: false } : { done: true }) }) } }; };
+  const answers = { llamacpp: url => reply(url.endsWith('/props') ? { build_info: 'b1' } : { timings }), openai: stream,
+    ollama: url => reply(url.endsWith('/api/version') ? { version: '1.0' } : { eval_count: 100, eval_duration: 2e9, prompt_eval_count: 3000, prompt_eval_duration: 3e9 }) };
+  for (const type of Object.keys(C.KINDS)) { let clock = 0; const urls = [];
+    const got = await C.measure({ type, url: 'http://127.0.0.1:8080', model: 'fictif', runs: 3, now: () => (clock += 500), fetch: async (url, o) => { urls.push(url); assert.equal(o.redirect, 'error'); return answers[type](url); } });
+    assert(urls.every(u => u.startsWith('http://127.0.0.1:8080/'))); assert(got.ecriture.mediane > 0 && got.ecriture.essais === 3);
+    if (type === 'llamacpp') assert.deepEqual(got.draft, { proposes: 3, gardes: 2.56 }); // 100 passes : 156 acceptés + 100 du modèle
+    const m = C.toMeasure(got, { type, name: 'moteur fictif', date: '2027-01-02', model: Q4, usage: 'conversation', method: got.draft ? 'mtp' : 'aucun', placement: 'vram', cards: [{ gpu: gpu('RX 6800'), count: 2 }], slots: [[4, 8], [4, 4]], ram: { gio: 16, mts: 5600, canaux: 2 }, cpu: null, ssd: 0 });
+    const res = M.read(file(m)); assert(res.ok, String(res.errors)); }
+  await assert.rejects(C.measure({ type: 'llamacpp', url: 'http://127.0.0.1:1', fetch: async () => { throw new Error('x'); } }), /injoignable/); });
 console.log('\nExemples (tok/s) et temps du classement complet :');
 for (const c of [[['RTX 5090', 1]], [['RTX 3090', 1]], [['RTX 3090', 2]], [['RTX 3090', 4]], [['RX 7900 XTX', 1]], [['RTX 4060', 1]], [['GTX 1080 Ti', 1]], [['GTX 980', 2]], [], [['RTX 5090', 4]]]) {
   const r = solve(cfg(c)); console.log('  ' + c.map(([n, q]) => q + 'x ' + n).join('+'), r.tps.toFixed(1), 'prompt ' + r.prefill.tps.toFixed(0) + ' (' + r.prefill.limit + ')', r.best.mode, 'k=' + r.best.k, 'lien ' + (r.best.linkTime * 1e3).toFixed(2) + 'ms'); }

@@ -14,13 +14,17 @@
    * hot : [part des experts gardée en VRAM, part des lectures trouvées en VRAM], mesurée par la communauté sur des caches dynamiques.
    * Les experts utilisés récemment resservent souvent : le moteur les garde en VRAM et remplace les autres au fil du texte.
    * Ces remplacements sont négligés : environ 2 experts copiés par token (Strata, PR 10636).
-   * real : part [basse, haute] du maximum atteinte par de vrais moteurs, sans brouillon, en 4 bits et poids en VRAM. Absent : aucune mesure.
-   * realDraft : la même part avec brouillon, par type de texte. Basalt : sa vitesse sur RTX 5090 / le calcul.
+   * shares : part du maximum atteinte par de vrais moteurs, en 4 bits et poids en VRAM : [type de texte (null : sans brouillon),
+   *   part, carte, nombre, moteur]. Basalt : sa vitesse sur RTX 5090 / le calcul. Absent : aucune mesure.
+   * kvLocalPerToken, window : couches à attention limitée aux window derniers tokens (kvPerToken ne compte alors que les autres).
+   * accept : une méthode absente (pas de tête MTP) n'est pas calculée.
    * state : état récurrent des couches linéaires (Go, FP16), lu puis réécrit à chaque token.
    * ffnLayers, moeLayers : couches suivies d'un bloc dense ou d'experts, et d'experts seulement (par défaut : toutes).
    * block : modèle de brouillon DFlash 2 (Go en Q4_K_M, poids), qui propose tout un bloc de tokens en une passe.
    * accept : par type de texte et par méthode, [tokens gardés par passe, tokens proposés] : mesures publiées avec les brouillons. */
   const JSON_ACCEPT = [13.56, 14];  // sortie structurée : 87 % de 14,4 tokens gardés (Basalt, PR 4207), repris pour tous les modèles
+  const span = list => [Math.min(...list), Math.max(...list)];
+  const OWN = ['RX 6800', 2, 'moteur sur mesure'], BASALT = ['RTX 5090', 1, 'Basalt'];
   const FAMILIES = [
     {
       id: 'qwen3.8-flash-next', name: 'Qwen3.8-Flash-Next', layers: 48, attnLayers: 12, maxCtx: 262144,
@@ -34,6 +38,8 @@
       flops: { dense: 7.329e9, output: 1.271e9, experts: 4.719e9, state: 0.226e9, mtp: 0.219e9,
         attnPerKv: 12 * 24 * 256 * 4, indexPerToken: 12 * 4 * 128 * 2 / 4 },
       quants: [
+        // 1 bit : hors des choix conseillés. Tenseurs principaux vérifiés sur les fichiers d'Unsloth ; tête MTP non vérifiée.
+        ['UD-IQ1_S', 1, 3.311685, 0.521472, 33.397146, 0.337715, 28.800138, 90, 0.086593, 0.668467],
         ['UD-IQ3_XXS', 3, 3.480005, 0.521472, 50.292326, 0.521472, 28.800138, 90, 0.0642, 50.292326 / 48],
         ['UD-Q3_K_XL', 3, 3.617139, 0.521472, 56.177459, 0.337715, 28.800138, 90, 0.0642, 56.177459 / 48],
         ['UD-IQ4_XS', 4, 3.617139, 0.521472, 60.384870, 0.337715, 28.800138, 90, 0.0642, 60.384870 / 48],
@@ -46,9 +52,8 @@
       hot: [[0.12, 0.66], [0.233, 0.84], [0.719, 0.993], [1, 1]],
       kvPerToken: 10240, kvReadTokens: 2048, indexPerToken: 320,
       state: 0.0315, syncBytes: 4096, hopBytes: 16384, mtpInFile: true,
-      real: [0.50, 0.56],                     // 2 RX 6800, moteur sur mesure : 50 % ; RTX 5090, Basalt : 56 %
-      // conversation : moteur sur mesure (MTP + DFlash 2, 157 tok/s sur 310) et Basalt ; code : moteur sur mesure (163 sur 509) ; JSON : Basalt
-      realDraft: { chat: [0.51, 0.64], code: [0.32, 0.32], json: [0.38, 0.38] },
+      // Moteur sur mesure en conversation : MTP seul avec copie des répétitions du texte, 157 tok/s sur 310 ; en code : 163 sur 509.
+      shares: [[null, 0.50, ...OWN], [null, 0.56, ...BASALT], ['chat', 0.51, ...OWN], ['chat', 0.64, ...BASALT], ['code', 0.32, ...OWN], ['json', 0.38, ...BASALT]],
       block: [0.240, 0.395e9],                // RadixArk/Qwen4-35B-A3B-Dflash2 ; MTP : dymoo/Qwen4-35B-A3B-DFlash2
       accept: { chat: { mtp: [2.36, 3], block: [3.008, 7] }, code: { mtp: [2.85, 3], block: [4.86, 7] } },
       flops: { dense: 3.616e9, output: 1.017e9, experts: 2.013e9, state: 0.126e9, mtp: 0.157e9,
@@ -70,8 +75,7 @@
       experts: 1, expertsUsed: 0, ngramRows: 0,
       kvPerToken: 32768, kvReadTokens: Infinity, indexPerToken: 0,
       state: 0.0755, syncBytes: 10240, hopBytes: 10240, mtpInFile: true,
-      real: [0.85, 0.85],                     // RTX 5090, Basalt : 90 tok/s sur 106
-      realDraft: { chat: [0.63, 0.63], json: [0.62, 0.62] },
+      shares: [[null, 0.85, ...BASALT], ['chat', 0.63, ...BASALT], ['json', 0.62, ...BASALT]], // sans brouillon : 90 tok/s sur 106
       block: [1.143, 1.924e9],                // z-lab/Qwen3.8-27B-DFlash2
       accept: { chat: { mtp: [3.74, 7], block: [4.10, 7] }, code: { mtp: [3.95, 7], block: [4.59, 7] } },
       flops: { dense: 48.706e9, output: 2.543e9, experts: 0, state: 0.302e9, mtp: 0.849e9,
@@ -96,31 +100,61 @@
       kvPerToken: 4096, kvReadTokens: 2048,   // l'attention DSA ne lit que 2048 tokens au plus
       indexPerToken: 1024,                    // clés d'indexeur : 8 couches x 128 octets, pour chaque token
       state: 0.0158, syncBytes: 6144, hopBytes: 18432, mtpInFile: false, // 3 flux résiduels passent d'une carte à l'autre
-      real: [0.69, 0.69],                     // RTX 5090, Basalt : 204 tok/s sur 296
-      realDraft: { chat: [0.77, 0.77] },
+      shares: [[null, 0.69, ...BASALT], ['chat', 0.77, ...BASALT]], // sans brouillon : 204 tok/s sur 296
       block: [0.553, 0.922e9],                // TensorFold/NemoChonk-Nano-95B-A7B-DFlash2, taille en 4 bits estimée ; MTP : Basalt-RTX40, ticket 74
       accept: { chat: { mtp: [2.65, 3], block: [2.57, 15] }, code: { mtp: [3.34, 3], block: [2.98, 15] } },
       flops: { dense: 6.775e9, output: 1.611e9, experts: 3.523e9, state: 0.094e9, mtp: 0.284e9,
         attnPerKv: 8 * 16 * 256 * 4, indexPerToken: 8 * 4 * 128 * 2 },
       quants: [
+        // NemoChonk Nano d'ISTA-DASLab. Tête MTP reprise de Mistral 5 Nano, pas mesurée.
+        ['GSQ-RCO-IQ3_XXS', 3, 2.210810, 0.427819, 32.740737, 1.610613, 0, 0, 0.088750, 1.711276],
         ['UD-IQ3_XXS', 3, 3.028161, 0.553648, 37.245420, 0.553648, 0, 0, 0.088750, 1.711276],
         ['UD-Q3_K_XL', 3, 3.185402, 0.553648, 45.487227, 0.660603, 0, 0, 0.088750, 1.711276],
         ['UD-Q4_K_XL', 4, 3.736568, 0.855638, 47.915729, 0.855638, 0, 0, 0.088750, 1.711276],
       ],
     },
+    {
+      // Dense : 52 couches d'attention, 3 sur 4 limitées à 2048 tokens, cache KV sur 2 têtes de 128. Pas de tête MTP.
+      // Tailles lues dans les en-têtes GGUF d'Unsloth, d'ISTA-DASLab (GSQ-RCO) et de Meta (INT4). vocab : 202048.
+      id: 'muse-glimmer-1.5-30b', name: 'Muse Glimmer 1.5 30B', layers: 52, attnLayers: 52, maxCtx: 1048576, vocab: 202048,
+      experts: 1, expertsUsed: 0, ngramRows: 0,
+      kvPerToken: 6656, kvReadTokens: Infinity, indexPerToken: 0,   // 13 couches x 2 têtes x 128 x (K+V)
+      kvLocalPerToken: 19968, window: 2048,                         // 39 couches x 2 têtes x 128 x (K+V)
+      state: 0, syncBytes: 13312, hopBytes: 13312, mtpInFile: false,
+      block: [1.871, 2.772e9],                // brouillon officiel DFlash 2, Q4_K_M
+      // Brouillon officiel, 15 tokens proposés, température 1 : mesures de la fiche ARRANCORE/DFlash2-Muse-Glimmer-1.5-30B-LowVRAM.
+      accept: { chat: { block: [2.54, 15] }, code: { block: [4.20, 15] } },
+      flops: { dense: 50.327e9, output: 2.690e9, experts: 0, state: 0, mtp: 0,
+        attnPerKv: 13 * 32 * 128 * 4, attnPerKvLocal: 39 * 32 * 128 * 4, indexPerToken: 0 },
+      quants: [
+        ['UD-IQ3_XXS', 3, 11.598320, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-IQ3_M', 3, 11.827925, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['UD-Q3_K_XL', 3, 12.589052, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['GSQ-RCO-IQ3_XXS', 3, 9.210520, 0.714468, 0, 2.689663, 0, 0, 0, 0],
+        ['GSQ-RCO-IQ3_S', 3, 10.025107, 0.714468, 0, 2.689663, 0, 0, 0, 0],
+        ['UD-IQ4_XS', 4, 14.194692, 0.756494, 0, 0.714442, 0, 0, 0, 0],
+        ['UD-Q4_K_XL', 4, 14.160187, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+        ['INT4-Q4_K', 4, 14.160187, 0.756494, 0, 0.756468, 0, 0, 0, 0],
+      ],
+    },
   ];
+  for (const f of FAMILIES) {
+    if (!f.shares) continue;
+    const of = text => f.shares.filter(x => x[0] === text).map(x => x[1]);
+    f.real = span(of(null));
+    f.realDraft = Object.fromEntries(['chat', 'code', 'json'].filter(t => of(t).length).map(t => [t, span(of(t))]));
+  }
   const MODELS = FAMILIES.flatMap(({ quants, ...family }) => quants.map(
     ([quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts]) => ({
       ffnLayers: family.layers, moeLayers: family.layers, vocab: 248320, ...family, family: family.id, id: family.id + '-' + quant.toLowerCase().replace('ud-iq4_xs', 'iq4xs'),
       quant, bits, dense, output, expertsSize, tokenEmbd, ngram, ngramRowBytes, mtpDense, mtpExperts,
       file: dense + output + expertsSize + tokenEmbd + ngram + (family.mtpInFile ? mtpDense + mtpExperts : 0),
     })));
-  const DEFAULT_MODEL = MODELS[2]; // Qwen3.8-Flash-Next UD-IQ4_XS
+  const DEFAULT_MODEL = MODELS.find(m => m.family === 'qwen3.8-flash-next' && m.quant === 'UD-IQ4_XS');
 
   /* Vitesse réaliste [basse, haute] : le maximum x la part atteinte, avec ou sans brouillon selon ce que le calcul a retenu.
    * measured : la part vient de mesures de ce modèle et de ce type de texte, en 4 bits, poids en VRAM (la table n-gram,
    * à peine lue, peut être ailleurs). Sinon c'est une estimation : de la plus basse à la plus haute part mesurée. */
-  const span = list => [Math.min(...list), Math.max(...list)];
   const ALL_PLAIN = span(FAMILIES.flatMap(f => f.real || []));
   const ALL_DRAFT = span(FAMILIES.flatMap(f => Object.values(f.realDraft || {}).flat()));
   function realistic(model, r, text) {
@@ -225,7 +259,8 @@
 
   /* Ce que le modèle stocke et lit à chaque passe. Le brouillon (mtp) propose n tokens, que le modèle vérifie en une passe :
    * un par un avec la tête MTP, ou tout le bloc d'un coup avec DFlash 2 (mtp.block). Il choisit les mots avec une copie
-   * en 2 bits de la tête de sortie, comme Basalt : le modèle vérifie tout, donc le texte ne change pas. */
+   * en 2 bits de la tête de sortie, comme Basalt : le modèle vérifie tout, donc le texte ne change pas.
+   * mtp.free : les tokens sont recopiés du texte, sans modèle de brouillon à lire ni à calculer. */
   function workload(model, ctx, mtp) {
     const n = mtp && mtp.on ? mtp.n : 0;           // tokens proposés par passe
     const batch = n + 1;                            // tokens vérifiés par passe
@@ -235,18 +270,19 @@
       const [f0, h0] = i ? model.hot[i - 1] : [0, 0], part = f - f0, load = h - h0, size = model.expertsSize * part;
       return { size, load, read: size * (1 - Math.pow(1 - Math.min(1, p * load / part), batch)), flops: model.flops.experts * batch * load };
     }) : [];
-    const kvSize = ctx * model.kvPerToken / 1e9;
+    const local = model.window ? Math.min(ctx, model.window) : 0, kvLocal = local * (model.kvLocalPerToken || 0);
+    const kvSize = (ctx * model.kvPerToken + kvLocal) / 1e9;
     const items = [
       { id: 'dense', label: 'Couches denses (attention, routeurs…)', size: model.dense, read: model.dense },
       { id: 'output', label: 'Tête de sortie', size: model.output, read: model.output },
       { id: 'experts', label: 'Experts (MoE)', size: model.expertsSize, read: tranches.reduce((s, t) => s + t.read, 0), tranches },
-      { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * Math.min(ctx, model.kvReadTokens) * model.kvPerToken / 1e9) },
+      { id: 'ctx', label: 'Contexte (cache KV)', size: kvSize, read: Math.min(kvSize, batch * (Math.min(ctx, model.kvReadTokens) * model.kvPerToken + kvLocal) / 1e9) },
       { id: 'state', label: 'États récurrents + index', size: model.state + ctx * model.indexPerToken / 1e9, read: 2 * model.state * batch + ctx * model.indexPerToken / 1e9 },
       { id: 'embd', label: 'Embeddings des tokens', size: model.tokenEmbd, read: batch * model.tokenEmbd / model.vocab, readSsd: batch * 4096 / 1e9 },
       { id: 'table', label: 'Table n-gram (engram)', size: model.ngram,
         read: batch * model.ngramRows * model.ngramRowBytes / 1e9, readSsd: batch * model.ngramRows * 4096 / 1e9 },
     ];
-    if (n) {
+    if (n && !mtp.free) {
 const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.block;
       items.push(mtp.block
         ? { id: 'mtp', label: 'Brouillon en bloc (DFlash 2)', size: size + head, read: size + head, flops: 2 * params * (n + batch) + n * model.flops.output }
@@ -254,7 +290,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     }
     const f = model.flops, perToken = {
       dense: f.dense, experts: f.experts, table: 0, embd: 0,
-      ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens), state: f.state + f.indexPerToken * ctx,
+      ctx: f.attnPerKv * Math.min(ctx, model.kvReadTokens) + (f.attnPerKvLocal || 0) * local, state: f.state + f.indexPerToken * ctx,
     };
     for (const it of items) {
       if (it.id === 'output') it.flops = f.output * batch;
@@ -370,7 +406,8 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     function prefill(best, used) {
       const N = ctx, f = model.flops, near = Math.min(N, model.kvReadTokens);
       const avgKv = (near * near / 2 + (N - near) * near) / N;
-      const work = { dense: N * f.dense, output: f.output, experts: N * f.experts, ctx: N * f.attnPerKv * avgKv, state: N * (f.state + f.indexPerToken * N / 2) };
+      const win = Math.min(N, model.window || 0), localWork = (f.attnPerKvLocal || 0) * (win * win / 2 + (N - win) * win) / N;
+      const work = { dense: N * f.dense, output: f.output, experts: N * f.experts, ctx: N * (f.attnPerKv * avgKv + localWork), state: N * (f.state + f.indexPerToken * N / 2) };
       const touched = 1 - Math.pow(1 - model.expertsUsed / model.experts, N);
       const total = Object.values(work).reduce((s, v) => s + v, 0);
       // Table n-gram sur le SSD : 16 lectures de 4 Kio par token du prompt.
@@ -569,7 +606,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
       const hostWeights = part('ram') + part('ssd') - ['table', 'embd'].reduce((s, id) => s + part('ram', id) + part('ssd', id), 0);
       const batch = config.mtp && config.mtp.on ? config.mtp.n + 1 : 1;
       // La tête MTP est une couche de plus, exécutée une fois par token proposé ; le bloc passe une fois dans ses 5 couches.
-      const drafts = batch > 1 && config.mtp.block ? 5 : batch - 1;
+      const drafts = config.mtp?.free ? 0 : batch > 1 && config.mtp.block ? 5 : batch - 1;
       const syncs = model.layers + model.ffnLayers + 2 * drafts;
       // Couches où au moins un des experts choisis n'est pas en VRAM (en moyenne).
       const missed = missedShare(r.alloc);
@@ -617,7 +654,7 @@ const head = model.flops.output / 2 * 2.25 / 8 / 1e9, [size, params] = model.blo
     if (!best.ok) return best;
     const plain = best.tps;
     for (const [block, max, probes] of [[false, 7, [1, 3, 6]], [true, 15, [2, 5, 9, 15]]]) {
-      if (!drafts[block ? 'block' : 'mtp']) continue;
+      if (!drafts[block ? 'block' : 'mtp'] || !config.model.accept.chat[block ? 'block' : 'mtp']) continue;
       const accept = chance(text === 'json' ? JSON_ACCEPT : config.model.accept[text][block ? 'block' : 'mtp']), seen = {};
       const at = n => seen[n] ??= { ...solve({ ...config, mtp: { on: true, block, n, accept } }), draft: { block, n, accept } };
       const speed = n => (at(n).ok ? at(n).tps : 0);

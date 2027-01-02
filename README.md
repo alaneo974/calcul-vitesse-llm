@@ -4,7 +4,7 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 
 **Page : https://alaneo974.github.io/calcul-vitesse-llm/**
 
-- 4 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano
+- 5 modèles en 3 et 4 bits : Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B, Mistral 5 Nano, Muse Glimmer 1.5 30B (et Flash-Next en 1 bit, hors des choix conseillés)
 - 101 cartes PCIe NVIDIA et AMD à refroidissement actif, d’au moins 400 Go/s, multi-GPU et ponts compris
 - Prix d’occasion (Leboncoin, eBay) des cartes et de la RAM : un graphique vitesse / prix par quantité de VRAM, de 1 à 4 cartes identiques
 - Cartes mères : ports PCIe, second processeur nécessaire ou non, RAM maximale, DDR4 ou DDR5
@@ -12,6 +12,8 @@ Calculateur web : il donne la vitesse de génération maximale d’un modèle se
 - Répartition des poids entre VRAM, RAM et SSD
 - Décodage spéculatif toujours calculé : tête MTP ou DFlash 2 (le plus rapide est utilisé), selon le type de texte
 - Comparaison de deux configurations
+- Mesures réelles : fichier `mesures.json` ([format](MESURES.md)), import d’un fichier local, et connecteur vers llama.cpp, Ollama ou une API compatible OpenAI
+- Vitesse réaliste avec un niveau de confiance, aussi dans le graphique vitesse / prix et les meilleurs achats
 
 ## Principe
 
@@ -29,10 +31,23 @@ Pour les modèles mesurés, la page donne aussi une vitesse réaliste : la part 
 
 Sans brouillon : 50 à 85 %. Tous les autres cas (case vide, Qwen3.8-Flash-Next, 3 bits, RAM ou SSD, processeur seul) sont une estimation, de la plus basse à la plus haute part mesurée : 32 à 77 % avec brouillon, 50 à 85 % sans.
 
+## Vitesse réaliste à partir de mesures
+
+Sans mesure, les valeurs ci-dessus s’appliquent. Avec des mesures (`mesures.json` ou fichier importé), la page prend dans l’ordre : la même configuration, le même modèle sur un autre matériel, un modèle proche, puis la fourchette ci-dessus.
+
+- « mesuré » : même modèle, quantification, cartes, placement, type de texte, contexte à moins d’un facteur 2. « proche d’une mesure » : un de ces points diffère, sur des cartes de la même génération. « estimation » : le reste.
+- La part du maximum suit le contexte, est séparée par moteur, et se calcule à brouillon égal. La lecture du prompt a sa propre part.
+- `node etude.mjs [fichier]` compare le simple pourcentage à un modèle à quatre termes (mémoire, calcul, fixe, échanges). Ce dernier fait mieux sur dix relevés publics, mais se trompe lourdement sur des mesures d’une autre machine : le pourcentage est gardé.
+
+`mesures.json` est vide en attendant les premières mesures.
+
 ## Fichiers
 
 - `index.html`, `app.js` : la page
 - `engine.js` : le calcul
+- `mesures.js` : contrôle des mesures et vitesse réaliste ; `mesures.json`, `MESURES.md`
+- `connecteur.js` : mesure d’un moteur local
+- `etude.mjs` : l’étude du modèle à quatre termes
 - `gpus.js` : les cartes
 - `boards.js` : les cartes mères et leurs processeurs
 - `prices.js` : les prix d’occasion
